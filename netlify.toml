@@ -1,0 +1,12 @@
+[build]
+publish = "dist/client"
+
+[functions]
+directory = "netlify/functions"
+node_bundler = "esbuild"
+
+[dev]
+command = "pnpm.cmd dev"
+port = 8888
+targetPort = 5173
+functions = "netlify/functions"
