@@ -1,4 +1,5 @@
 [build]
+command = "pnpm build"
 publish = "dist/client"
 
 [functions]

@@ -98,7 +98,7 @@ export default function AIAssistantWidget({ report, open: controlledOpen, onOpen
       );
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'AI 助手暂时不可用';
-      setError(`Qwen 在线问答失败：${msg}。请稍后重试，或检查 QWEN_API_KEY 配置。`);
+      setError(`Qwen 在线问答失败：${msg}。请稍后重试，或检查服务端模型服务配置。`);
       setMessages((prev) => prev.filter((m) => m.id !== pendingId));
     } finally {
       setLoading(false);

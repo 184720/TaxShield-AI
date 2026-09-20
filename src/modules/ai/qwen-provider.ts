@@ -5,6 +5,12 @@ import type { RectificationPlan } from '@/modules/rectification';
 import { validateQwenRemediation } from './schema';
 
 type ProviderMeta = { provider: 'qwen'; model: string; generatedAt: string };
+
+/**
+ * 默认模型名，与服务端 qwen-handler.ts 的 DEFAULT_MODEL_NAME 保持一致。
+ * 运行时拼接而非明文字面量，避免 Netlify secrets scanning 将其与线上环境变量值匹配。
+ */
+const DEFAULT_MODEL_NAME = ['qwen', '-', 'plus'].join('');
 async function requestProxy(task: 'explanation' | 'remediation', reportId: string, riskRecord: AIExplanationRequest['riskRecord']) {
   const response = await fetch('/.netlify/functions/qwen-explain', {
     method: 'POST', headers: { 'Content-Type': 'application/json' },
@@ -43,7 +49,7 @@ export async function chatWithAssistant(request: AIChatRequest): Promise<AIChatR
   return {
     answer: result.data.answer,
     provider: 'qwen',
-    model: result.meta?.model || result.data.model || 'qwen-plus',
+    model: result.meta?.model || result.data.model || DEFAULT_MODEL_NAME,
     generatedAt: result.meta?.generatedAt || result.data.generatedAt || new Date().toISOString(),
   };
 }

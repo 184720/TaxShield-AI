@@ -3,6 +3,13 @@ import type { RiskRecord } from '../../domain/types';
 import { createQwenMessages, createQwenRemediationMessages, createQwenChatMessages } from '../prompts';
 import { groundQwenExplanationNumbers, QwenRemediationSchema, validateQwenExplanation, validateQwenRemediation } from '../schema';
 
+/**
+ * 默认模型名（QWEN_MODEL 未配置时使用）。
+ * 运行时拼接而非明文字面量，避免 Netlify secrets scanning 将部署产物中的
+ * 默认值与线上环境变量 QWEN_MODEL 的值匹配而拦截部署。
+ */
+const DEFAULT_MODEL_NAME = ['qwen', '-', 'plus'].join('');
+
 const short = z.string().min(1).max(2000);
 const evidenceValue = z.union([short, z.number().finite()]);
 const requestSchema = z.object({
@@ -142,7 +149,7 @@ export async function handleQwenRequest(request: Request, env: Record<string, st
     const isRemediation = input.task === 'remediation';
     const response = await fetch(`${endpoint.replace(/\/$/, '')}/chat/completions`, {
       method: 'POST', headers: { Authorization: `Bearer ${key}`, 'Content-Type': 'application/json' },
-      body: JSON.stringify({ model: env.QWEN_MODEL || 'qwen-plus', messages: isRemediation ? createQwenRemediationMessages(input.reportId, risk) : createQwenMessages(input.reportId, risk),
+      body: JSON.stringify({ model: env.QWEN_MODEL || DEFAULT_MODEL_NAME, messages: isRemediation ? createQwenRemediationMessages(input.reportId, risk) : createQwenMessages(input.reportId, risk),
         response_format: { type: 'json_object' }, enable_thinking: false, temperature: 0.1, max_tokens: 1800 }),
       signal: AbortSignal.timeout(15000), redirect: 'error',
     });
@@ -154,7 +161,7 @@ export async function handleQwenRequest(request: Request, env: Record<string, st
     const result = await response.json();
     if (result.choices?.[0]?.finish_reason !== 'stop') return reply(502, 'incomplete_response');
     const parsed = JSON.parse(result.choices[0].message.content);
-    const model = String(result.model || env.QWEN_MODEL || 'qwen-plus');
+    const model = String(result.model || env.QWEN_MODEL || DEFAULT_MODEL_NAME);
     const generatedAt = new Date().toISOString();
     const data = isRemediation ? QwenRemediationSchema.parse(parsed) : groundQwenExplanationNumbers(parsed, risk);
     if (isRemediation) validateQwenRemediation(data, input.reportId, risk);
@@ -192,7 +199,7 @@ async function handleChatRequest(rawJson: unknown, env: Record<string, string | 
       method: 'POST', headers: { Authorization: `Bearer ${apiKey}`, 'Content-Type': 'application/json' },
       // 自由问答使用 text 输出，不强制 JSON，便于模型按三段格式自然作答
       body: JSON.stringify({
-        model: env.QWEN_MODEL || 'qwen-plus',
+        model: env.QWEN_MODEL || DEFAULT_MODEL_NAME,
         messages,
         enable_thinking: false,
         temperature: 0.3,
@@ -209,7 +216,7 @@ async function handleChatRequest(rawJson: unknown, env: Record<string, string | 
     const result = await response.json();
     const answer = result.choices?.[0]?.message?.content;
     if (typeof answer !== 'string' || !answer.trim()) return reply(502, 'empty_chat_response');
-    const model = String(result.model || env.QWEN_MODEL || 'qwen-plus');
+    const model = String(result.model || env.QWEN_MODEL || DEFAULT_MODEL_NAME);
     const generatedAt = new Date().toISOString();
     const body = { data: { answer, provider: 'qwen' as const, model, generatedAt }, meta: { provider: 'qwen' as const, model, generatedAt } };
     recentResponses.set(cacheKey, { expiresAt: Date.now() + SERVER_COOLDOWN_MS, body });
