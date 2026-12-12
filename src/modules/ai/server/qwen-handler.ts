@@ -1,228 +1,396 @@
 import { z } from 'zod';
 import type { RiskRecord } from '../../domain/types';
-import { createQwenMessages, createQwenRemediationMessages, createQwenChatMessages } from '../prompts';
-import { groundQwenExplanationNumbers, QwenRemediationSchema, validateQwenExplanation, validateQwenRemediation } from '../schema';
+import { isTimeoutError } from '../fallback-reason';
+import { createChatMessages, createQwenMessages, createQwenRemediationMessages } from '../prompts';
+import {
+  assertSafeChatReply,
+  groundQwenExplanationNumbers,
+  QWEN_EXPLANATION_KEYS,
+  QWEN_REMEDIATION_KEYS,
+  validateQwenExplanation,
+  validateQwenRemediation,
+} from '../schema';
 
-/**
- * 默认模型名（QWEN_MODEL 未配置时使用）。
- * 运行时拼接而非明文字面量，避免 Netlify secrets scanning 将部署产物中的
- * 默认值与线上环境变量 QWEN_MODEL 的值匹配而拦截部署。
- */
-const DEFAULT_MODEL_NAME = ['qwen', '-', 'plus'].join('');
+const UPSTREAM_TIMEOUT_MS = 8500;
+const MAX_TOKENS = 1000;
+const SERVER_COOLDOWN_MS = 60_000;
 
 const short = z.string().min(1).max(2000);
 const evidenceValue = z.union([short, z.number().finite()]);
-const requestSchema = z.object({
+
+const riskTaskSchema = z.object({
   task: z.enum(['explanation', 'remediation']),
   reportId: z.string().min(1).max(160),
   riskRecord: z.object({
-    id: z.string().min(1).max(120), category: short, riskName: short,
-    level: z.enum(['low', 'medium', 'high']), reason: short,
+    id: z.string().min(1).max(120),
+    category: short,
+    riskName: short,
+    level: z.enum(['low', 'medium', 'high']),
+    reason: short,
     evidence: z.array(z.object({
       label: short.optional(),
       value: evidenceValue.optional(),
       comparison: evidenceValue.optional(),
     })).min(1).max(100),
-    policyReferences: z.array(z.object({ id: short, title: short, documentNumber: short, issuer: short,
-      effectiveDate: short, status: z.enum(['current', 'review-required', 'superseded']), articleNumber: short,
-      content: short, riskTypes: z.array(short).max(20), industries: z.array(z.enum(['software','trade','manufacturing','catering'])).max(4) })).max(20),
+    policyReferences: z.array(z.object({
+      id: short,
+      title: short,
+      documentNumber: short,
+      issuer: short,
+      effectiveDate: short,
+      status: z.enum(['current', 'review-required', 'superseded']),
+      articleNumber: short,
+      content: short,
+      riskTypes: z.array(short).max(20),
+      industries: z.array(z.enum(['software', 'trade', 'manufacturing', 'catering'])).max(4),
+    })).max(20),
   }),
 }).strict();
 
-/**
- * AI 助手（自由问答）请求 schema。
- * 与 explanation/remediation 完全独立，互不干扰。
- */
-const policyLiteSchema = z.object({
-  id: short,
-  title: short,
-  documentNumber: short,
-  articleNumber: short,
-  content: short,
-  status: z.enum(['current', 'review-required', 'superseded']),
-});
-
-const remediationLiteSchema = z.object({
-  summary: short,
-  steps: z.array(short).max(8),
-  requiredMaterials: z.array(short).max(12),
-  precautions: z.array(short).max(8),
-});
-
-const chatRiskSchema = z.object({
-  id: short,
-  riskName: short,
-  category: short,
-  level: z.enum(['low', 'medium', 'high']),
-  reason: short,
-  evidence: z.array(z.object({
-    label: short.optional(),
-    value: evidenceValue.optional(),
-    comparison: evidenceValue.optional(),
-  })).min(1).max(50),
-  suggestion: remediationLiteSchema,
-  policyReferences: z.array(policyLiteSchema).max(10),
-}).strict();
-
-const chatContextSchema = z.object({
-  reportId: z.string().min(1).max(160),
-  enterpriseName: short,
-  dataSource: z.enum(['demo', 'uploaded']),
-  healthIndex: z.number().min(0).max(100),
-  overallLevel: z.enum(['low', 'medium', 'high']),
-  risks: z.array(chatRiskSchema).min(1).max(20),
-}).strict();
-
-const chatRequestSchema = z.object({
+const chatSchema = z.object({
   task: z.literal('chat'),
-  reportId: z.string().min(1).max(160),
-  context: chatContextSchema,
-  question: z.string().min(1).max(2000),
-  history: z.array(z.object({
-    role: z.enum(['user', 'assistant']),
-    content: z.string().min(1).max(4000),
-  })).max(20),
+  messages: z.array(
+    z.object({
+      role: z.enum(['user', 'assistant']),
+      content: z.string().trim().min(1).max(1000),
+    }).strict(),
+  ).min(1).max(16),
+  context: z.object({
+    industry: z.string().max(40).optional(),
+    taxpayerType: z.string().max(40).optional(),
+    healthIndex: z.number().min(0).max(100).nullable().optional(),
+    overallLevel: z.enum(['low', 'medium', 'high']).nullable().optional(),
+    riskNames: z.array(z.string().max(80)).max(12).optional(),
+  }).strict().optional(),
 }).strict();
 
-const reply = (status: number, error: string) => Response.json({ error }, { status, headers: { 'Cache-Control': 'no-store' } });
+const requestSchema = z.union([riskTaskSchema, chatSchema]);
+
+const reply = (status: number, error: string) =>
+  Response.json({ error }, { status, headers: { 'Cache-Control': 'no-store' } });
+
 const recentResponses = new Map<string, { expiresAt: number; body: unknown }>();
-const SERVER_COOLDOWN_MS = 60_000;
+
+function isOriginAllowed(request: Request, env: Record<string, string | undefined>): boolean {
+  const origin = request.headers.get('origin');
+  if (!origin) return false;
+
+  let originUrl: URL;
+  try {
+    originUrl = new URL(origin);
+  } catch {
+    return false;
+  }
+  if (originUrl.protocol !== 'http:' && originUrl.protocol !== 'https:') return false;
+
+  const allowedList = (env.QWEN_ALLOWED_ORIGIN || '')
+    .split(',')
+    .map((item) => item.trim().replace(/\/+$/, ''))
+    .filter(Boolean);
+
+  for (const item of allowedList) {
+    try {
+      if (new URL(item).origin === originUrl.origin) return true;
+    } catch {
+      // Ignore malformed configured origin entries.
+    }
+  }
+
+  const candidateHosts = new Set<string>();
+  try {
+    const reqHost = new URL(request.url).host.trim().toLowerCase();
+    if (reqHost) candidateHosts.add(reqHost);
+  } catch {
+    // Ignore malformed request URL.
+  }
+
+  const forwardedHost = request.headers.get('x-forwarded-host')?.split(',')[0]?.trim().toLowerCase();
+  if (forwardedHost) candidateHosts.add(forwardedHost);
+
+  const hostHeader = request.headers.get('host')?.trim().toLowerCase();
+  if (hostHeader) candidateHosts.add(hostHeader);
+
+  return candidateHosts.has(originUrl.host.toLowerCase());
+}
+
+function pickKeys(value: unknown, keys: string[]): Record<string, unknown> {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return {};
+  const source = value as Record<string, unknown>;
+  const picked: Record<string, unknown> = {};
+  for (const key of keys) {
+    if (key in source) picked[key] = source[key];
+  }
+  return picked;
+}
+
+function normalizeChatMessages(
+  messages: Array<{ role: 'user' | 'assistant'; content: string }>,
+): Array<{ role: 'user' | 'assistant'; content: string }> | null {
+  const normalized: Array<{ role: 'user' | 'assistant'; content: string }> = [];
+  for (const item of messages) {
+    if (normalized.length === 0 && item.role === 'assistant') continue;
+    const previous = normalized[normalized.length - 1];
+    if (previous && previous.role === item.role) {
+      previous.content = `${previous.content}\n${item.content}`;
+    } else {
+      normalized.push({ role: item.role, content: item.content });
+    }
+  }
+  if (normalized.length === 0 || normalized[normalized.length - 1].role !== 'user') return null;
+  return normalized;
+}
+
+type QwenCallResult =
+  | { ok: true; content: string; model: string }
+  | { ok: false; response: Response };
+
+function isAliyunHostname(hostname: string): boolean {
+  return (
+    hostname === 'dashscope.aliyuncs.com' ||
+    hostname.endsWith('.maas.aliyuncs.com') ||
+    hostname === 'dashscope-intl.aliyuncs.com'
+  );
+}
+
+function isDeepSeekHostname(hostname: string): boolean {
+  return hostname === 'api.deepseek.com';
+}
+
+function resolveEndpoint(env: Record<string, string | undefined>, preferDeepSeek: boolean): string {
+  const aiBase = env.AI_BASE_URL?.trim();
+  if (aiBase) return aiBase;
+
+  const qwenBase = env.QWEN_BASE_URL?.trim();
+  if (qwenBase) {
+    if (preferDeepSeek) {
+      try {
+        if (isAliyunHostname(new URL(qwenBase).hostname)) {
+          return 'https://api.deepseek.com';
+        }
+      } catch {
+        return qwenBase;
+      }
+    }
+    return qwenBase;
+  }
+
+  return preferDeepSeek ? 'https://api.deepseek.com' : 'https://dashscope.aliyuncs.com/compatible-mode/v1';
+}
+
+function resolveModel(env: Record<string, string | undefined>, isDeepSeekHost: boolean): string {
+  const aiModel = env.AI_MODEL?.trim();
+  if (aiModel) return aiModel;
+
+  const qwenModel = env.QWEN_MODEL?.trim();
+  if (isDeepSeekHost) {
+    if (qwenModel && !/^qwen/i.test(qwenModel)) return qwenModel;
+    return 'deepseek-chat';
+  }
+
+  return qwenModel || 'qwen-plus';
+}
+
+async function callQwen(
+  env: Record<string, string | undefined>,
+  key: string,
+  preferDeepSeek: boolean,
+  messages: Array<{ role: 'system' | 'user' | 'assistant'; content: string }>,
+  jsonMode: boolean,
+): Promise<QwenCallResult> {
+  const endpoint = resolveEndpoint(env, preferDeepSeek);
+  let url: URL;
+  try {
+    url = new URL(endpoint);
+  } catch {
+    return { ok: false, response: reply(503, 'invalid_provider_endpoint') };
+  }
+  const isAliyunHost = isAliyunHostname(url.hostname);
+  const isDeepSeekHost = isDeepSeekHostname(url.hostname);
+  // Configuration is server-only; constrain destinations to Alibaba DashScope and DeepSeek official endpoints.
+  if (url.protocol !== 'https:' || !(isAliyunHost || isDeepSeekHost)) {
+    return { ok: false, response: reply(503, 'invalid_provider_endpoint') };
+  }
+
+  const resolvedModel = resolveModel(env, isDeepSeekHost);
+  const isAliyunDomain = url.hostname === 'aliyuncs.com' || url.hostname.endsWith('.aliyuncs.com');
+
+  let response: Response;
+  try {
+    response = await fetch(`${endpoint.replace(/\/$/, '')}/chat/completions`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${key}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        model: resolvedModel,
+        messages,
+        ...(jsonMode ? { response_format: { type: 'json_object' } } : {}),
+        ...(isAliyunDomain ? { enable_thinking: false } : {}),
+        temperature: jsonMode ? 0.1 : 0.3,
+        max_tokens: MAX_TOKENS,
+      }),
+      signal: AbortSignal.timeout(UPSTREAM_TIMEOUT_MS),
+      redirect: 'error',
+    });
+  } catch (error) {
+    if (isTimeoutError(error)) return { ok: false, response: reply(504, 'timeout') };
+    console.error('QWEN API ERROR: unreachable');
+    return { ok: false, response: reply(502, 'provider_unreachable') };
+  }
+
+  if (!response.ok) {
+    console.error(`QWEN API ERROR: HTTP ${response.status}`);
+    return { ok: false, response: reply(502, `provider_error_${response.status}`) };
+  }
+
+  let result: { model?: unknown; choices?: Array<{ finish_reason?: unknown; message?: { content?: unknown } }> };
+  try {
+    result = await response.json();
+  } catch (error) {
+    if (isTimeoutError(error)) return { ok: false, response: reply(504, 'timeout') };
+    return { ok: false, response: reply(502, 'schema_invalid') };
+  }
+
+  if (result.choices?.[0]?.finish_reason !== 'stop') {
+    return { ok: false, response: reply(502, 'incomplete_response') };
+  }
+  const content = result.choices?.[0]?.message?.content;
+  if (typeof content !== 'string' || !content.trim()) {
+    return { ok: false, response: reply(502, 'schema_invalid') };
+  }
+
+  return {
+    ok: true,
+    content,
+    model: String(result.model || resolvedModel),
+  };
+}
 
 export async function handleQwenRequest(request: Request, env: Record<string, string | undefined>): Promise<Response> {
   if (request.method !== 'POST') return reply(405, 'method_not_allowed');
-  const origin = request.headers.get('origin');
-  if (origin !== (env.QWEN_ALLOWED_ORIGIN || new URL(request.url).origin)) return reply(403, 'origin_not_allowed');
-  // Prefer DashScope's standard variable name while retaining the existing
-  // Netlify/local variable for compatibility.
-  const key = env.DASHSCOPE_API_KEY?.trim() || env.QWEN_API_KEY?.trim();
+  if (!isOriginAllowed(request, env)) return reply(403, 'origin_not_allowed');
+  const origin = request.headers.get('origin') || '';
+
+  // Prefer DeepSeek when configured, then DashScope's standard variable name,
+  // while retaining the legacy QWEN_API_KEY variable for compatibility.
+  const deepseekKey = env.DEEPSEEK_API_KEY?.trim();
+  const dashscopeKey = env.DASHSCOPE_API_KEY?.trim();
+  const qwenKey = env.QWEN_API_KEY?.trim();
+  const key = deepseekKey || dashscopeKey || qwenKey;
+  const preferDeepSeek = Boolean(deepseekKey);
   if (!key) return reply(503, 'provider_not_configured');
   if (!request.headers.get('content-type')?.startsWith('application/json')) return reply(415, 'json_required');
-  // chat 任务上下文较大，放宽上限到 96KB
-  const maxBody = Number(request.headers.get('content-length')) || 0;
-  if (maxBody > 98304) return reply(413, 'request_too_large');
-  let rawJson: unknown;
+  if (Number(request.headers.get('content-length')) > 32768) return reply(413, 'request_too_large');
+
+  let input: z.infer<typeof requestSchema>;
   try {
+    // Stream cap prevents an unbounded body allocation on the public endpoint.
     const reader = request.body?.getReader();
     if (!reader) return reply(400, 'invalid_request');
-    const chunks: Uint8Array[] = []; let size = 0;
+    const chunks: Uint8Array[] = [];
+    let size = 0;
     while (true) {
-      const { done, value } = await reader.read(); if (done) break;
+      const { done, value } = await reader.read();
+      if (done) break;
       size += value.length;
-      if (size > 98304) { await reader.cancel(); return reply(413, 'request_too_large'); }
+      if (size > 32768) {
+        await reader.cancel();
+        return reply(413, 'request_too_large');
+      }
       chunks.push(value);
     }
-    const bytes = new Uint8Array(size); let offset = 0;
-    for (const chunk of chunks) { bytes.set(chunk, offset); offset += chunk.length; }
-    rawJson = JSON.parse(new TextDecoder().decode(bytes));
-  } catch { return reply(400, 'invalid_request'); }
-
-  // 根据 task 字段路由到对应 schema 校验，互不干扰
-  const taskPeek = (rawJson && typeof rawJson === 'object' && 'task' in rawJson)
-    ? (rawJson as { task: unknown }).task : undefined;
-
-  if (taskPeek === 'chat') {
-    return handleChatRequest(rawJson, env, origin);
+    const bytes = new Uint8Array(size);
+    let offset = 0;
+    for (const chunk of chunks) {
+      bytes.set(chunk, offset);
+      offset += chunk.length;
+    }
+    input = requestSchema.parse(JSON.parse(new TextDecoder().decode(bytes)));
+  } catch {
+    return reply(400, 'invalid_request');
   }
 
-  // ===== 原 explanation / remediation 逻辑（保持不变） =====
-  let input;
-  try {
-    input = requestSchema.parse(rawJson);
-  } catch { return reply(400, 'invalid_request'); }
+  if (input.task === 'chat') {
+    const normalized = normalizeChatMessages(input.messages);
+    if (!normalized) return reply(400, 'invalid_request');
+
+    const callResult = await callQwen(env, key, preferDeepSeek, createChatMessages(normalized, input.context), false);
+    if ('response' in callResult) return callResult.response;
+
+    const replyText = callResult.content.trim().slice(0, 1200);
+    if (!replyText) return reply(502, 'schema_invalid');
+    try {
+      assertSafeChatReply(replyText);
+    } catch (error) {
+      console.error('QWEN SCHEMA INVALID', (error as Error)?.message?.slice(0, 300));
+      return reply(502, 'schema_invalid');
+    }
+
+    return Response.json(
+      {
+        data: { reply: replyText },
+        meta: { provider: 'qwen', model: callResult.model, generatedAt: new Date().toISOString() },
+      },
+      { headers: { 'Cache-Control': 'no-store' } },
+    );
+  }
+
   const cacheKey = `${origin}:${input.task}:${input.reportId}:${input.riskRecord.id}`;
   const cached = recentResponses.get(cacheKey);
   if (cached && cached.expiresAt > Date.now()) {
     return Response.json(cached.body, { headers: { 'Cache-Control': 'no-store', 'X-TaxShield-Deduplicated': 'true' } });
   }
-  try {
-    const endpoint = env.QWEN_BASE_URL || 'https://dashscope.aliyuncs.com/compatible-mode/v1';
-    const url = new URL(endpoint);
-    if (url.protocol !== 'https:' || !(url.hostname === 'dashscope.aliyuncs.com' || url.hostname.endsWith('.maas.aliyuncs.com') || url.hostname === 'dashscope-intl.aliyuncs.com')) return reply(503, 'invalid_provider_endpoint');
-    const risk = {
-      ...input.riskRecord,
-      evidence: input.riskRecord.evidence.map((item, index) => ({
-        label: item.label?.trim() || `证据${index + 1}`,
-        value: item.value == null ? '未提供' : String(item.value),
-        ...(item.comparison == null ? {} : { comparison: String(item.comparison) }),
-      })),
-    } as RiskRecord;
-    const isRemediation = input.task === 'remediation';
-    const response = await fetch(`${endpoint.replace(/\/$/, '')}/chat/completions`, {
-      method: 'POST', headers: { Authorization: `Bearer ${key}`, 'Content-Type': 'application/json' },
-      body: JSON.stringify({ model: env.QWEN_MODEL || DEFAULT_MODEL_NAME, messages: isRemediation ? createQwenRemediationMessages(input.reportId, risk) : createQwenMessages(input.reportId, risk),
-        response_format: { type: 'json_object' }, enable_thinking: false, temperature: 0.1, max_tokens: 1800 }),
-      signal: AbortSignal.timeout(15000), redirect: 'error',
-    });
-    if (!response.ok) {
-      const error = new Error(`Qwen API returned HTTP ${response.status}`);
-      console.error("QWEN API ERROR", error);
-      return reply(502, `provider_error_${response.status}`);
-    }
-    const result = await response.json();
-    if (result.choices?.[0]?.finish_reason !== 'stop') return reply(502, 'incomplete_response');
-    const parsed = JSON.parse(result.choices[0].message.content);
-    const model = String(result.model || env.QWEN_MODEL || DEFAULT_MODEL_NAME);
-    const generatedAt = new Date().toISOString();
-    const data = isRemediation ? QwenRemediationSchema.parse(parsed) : groundQwenExplanationNumbers(parsed, risk);
-    if (isRemediation) validateQwenRemediation(data, input.reportId, risk);
-    else validateQwenExplanation(data, input.reportId, risk, { provider: 'qwen', model, generatedAt });
-    const body = { data, meta: { provider: 'qwen', model, generatedAt } };
-    recentResponses.set(cacheKey, { expiresAt: Date.now() + SERVER_COOLDOWN_MS, body });
-    return Response.json(body, { headers: { 'Cache-Control': 'no-store' } });
-  } catch (error) {
-    console.error("QWEN API ERROR", error);
-    return reply(502, 'invalid_or_unavailable_response');
-  }
-}
 
-/** AI 助手问答请求处理：自由文本输出，不经过 schema 校验（不修改现有 schema.ts） */
-async function handleChatRequest(rawJson: unknown, env: Record<string, string | undefined>, origin: string | null): Promise<Response> {
-  let input;
+  const risk = {
+    ...input.riskRecord,
+    evidence: input.riskRecord.evidence.map((item, index) => ({
+      label: item.label?.trim() || `证据${index + 1}`,
+      value: item.value == null ? '未提供' : String(item.value),
+      ...(item.comparison == null ? {} : { comparison: String(item.comparison) }),
+    })),
+  } as RiskRecord;
+
+  const isRemediation = input.task === 'remediation';
+  const callResult = await callQwen(
+    env,
+    key,
+    preferDeepSeek,
+    isRemediation ? createQwenRemediationMessages(input.reportId, risk) : createQwenMessages(input.reportId, risk),
+    true,
+  );
+  if ('response' in callResult) return callResult.response;
+
+  let parsed: unknown;
   try {
-    input = chatRequestSchema.parse(rawJson);
+    parsed = JSON.parse(callResult.content);
   } catch {
-    return reply(400, 'invalid_request');
+    console.error('QWEN SCHEMA INVALID', 'invalid json');
+    return reply(502, 'schema_invalid');
   }
-  const cacheKey = `${origin}:chat:${input.reportId}:${input.question}`;
-  const cached = recentResponses.get(cacheKey);
-  if (cached && cached.expiresAt > Date.now()) {
-    return Response.json(cached.body, { headers: { 'Cache-Control': 'no-store', 'X-TaxShield-Deduplicated': 'true' } });
-  }
-  const apiKey = env.DASHSCOPE_API_KEY?.trim() || env.QWEN_API_KEY?.trim();
-  if (!apiKey) return reply(503, 'provider_not_configured');
+
+  const stamped = {
+    ...pickKeys(parsed, isRemediation ? QWEN_REMEDIATION_KEYS : QWEN_EXPLANATION_KEYS),
+    riskId: risk.id,
+    reportId: input.reportId,
+  };
+  const generatedAt = new Date().toISOString();
+
+  let data: unknown;
   try {
-    const endpoint = env.QWEN_BASE_URL || 'https://dashscope.aliyuncs.com/compatible-mode/v1';
-    const url = new URL(endpoint);
-    if (url.protocol !== 'https:' || !(url.hostname === 'dashscope.aliyuncs.com' || url.hostname.endsWith('.maas.aliyuncs.com') || url.hostname === 'dashscope-intl.aliyuncs.com')) return reply(503, 'invalid_provider_endpoint');
-    const messages = createQwenChatMessages(input.context, input.question, input.history);
-    const response = await fetch(`${endpoint.replace(/\/$/, '')}/chat/completions`, {
-      method: 'POST', headers: { Authorization: `Bearer ${apiKey}`, 'Content-Type': 'application/json' },
-      // 自由问答使用 text 输出，不强制 JSON，便于模型按三段格式自然作答
-      body: JSON.stringify({
-        model: env.QWEN_MODEL || DEFAULT_MODEL_NAME,
-        messages,
-        enable_thinking: false,
-        temperature: 0.3,
-        max_tokens: 2400,
-      }),
-      signal: AbortSignal.timeout(20000),
-      redirect: 'error',
-    });
-    if (!response.ok) {
-      const error = new Error(`Qwen chat API returned HTTP ${response.status}`);
-      console.error("QWEN CHAT API ERROR", error);
-      return reply(502, `provider_error_${response.status}`);
+    if (isRemediation) {
+      data = validateQwenRemediation(stamped, input.reportId, risk);
+    } else {
+      data = groundQwenExplanationNumbers(stamped, risk);
+      validateQwenExplanation(data, input.reportId, risk, {
+        provider: 'qwen',
+        model: callResult.model,
+        generatedAt,
+      });
     }
-    const result = await response.json();
-    const answer = result.choices?.[0]?.message?.content;
-    if (typeof answer !== 'string' || !answer.trim()) return reply(502, 'empty_chat_response');
-    const model = String(result.model || env.QWEN_MODEL || DEFAULT_MODEL_NAME);
-    const generatedAt = new Date().toISOString();
-    const body = { data: { answer, provider: 'qwen' as const, model, generatedAt }, meta: { provider: 'qwen' as const, model, generatedAt } };
-    recentResponses.set(cacheKey, { expiresAt: Date.now() + SERVER_COOLDOWN_MS, body });
-    return Response.json(body, { headers: { 'Cache-Control': 'no-store' } });
   } catch (error) {
-    console.error("QWEN CHAT API ERROR", error);
-    return reply(502, 'invalid_or_unavailable_response');
+    console.error('QWEN SCHEMA INVALID', (error as Error)?.message?.slice(0, 300));
+    return reply(502, 'schema_invalid');
   }
+
+  const body = { data, meta: { provider: 'qwen', model: callResult.model, generatedAt } };
+  recentResponses.set(cacheKey, { expiresAt: Date.now() + SERVER_COOLDOWN_MS, body });
+  return Response.json(body, { headers: { 'Cache-Control': 'no-store' } });
 }

@@ -1,6 +1,4 @@
 import { useMemo, useState } from 'react';
-import ReactECharts from 'echarts-for-react';
-import type { EChartsOption } from 'echarts';
 import {
   BrainCircuit,
   Building2,
@@ -12,14 +10,10 @@ import {
   FileDown,
   FolderCheck,
   Hash,
-  Info,
   Loader2,
-  PieChart,
   Scale,
   ShieldCheck,
   Sparkles,
-  TrendingUp,
-  Users,
 } from 'lucide-react';
 import { Link } from 'react-router-dom';
 import { Button } from '@/components/ui/button';
@@ -36,11 +30,12 @@ import {
   SectionCard,
   StatCard,
 } from '@/components/TaxShieldPrimitives';
-import { generateRemediationPlan } from '@/modules/ai';
+import AISourceBadge from '@/components/AISourceBadge';
+import { generateRemediationPlan, getOnlineBrandName } from '@/modules/ai';
 import type { RiskRecord, TaxHealthReport } from '@/modules/domain/types';
 import type { ChecklistItem, RectificationPlan } from '@/modules/rectification';
-import { loadChecklists, loadRectificationPlans, loadReport, loadReportById, loadReports, saveRectificationPlan, toggleChecklistItem } from '@/lib/taxshield-store';
-import { compareReports } from '@/modules/report/report-diff';
+import { loadChecklists, loadRectificationPlans, loadReport, loadReportById, saveRectificationPlan, toggleChecklistItem } from '@/lib/taxshield-store';
+import { compareReports, formatHealthScoreDelta, formatSignedMoneyDelta } from '@/modules/report/report-diff';
 import { usePdfExport } from '@/hooks/use-pdf-export';
 import TaxHealthReportDocument from '@/pages/ReportPage/components/TaxHealthReportDocument';
 
@@ -91,21 +86,33 @@ function RectificationCard({ plan, checklist, onToggle }: { plan: RectificationP
           <span className="ts-gradient-ai flex size-6 items-center justify-center rounded-lg text-white">
             <CheckCircle2 className="size-3.5" />
           </span>
-          AI 整改方案
+          {plan.provider === 'qwen' ? 'AI 整改方案' : '整改方案（离线模板）'}
         </h4>
         <span className={`rounded-full border px-2.5 py-1 text-[11px] font-medium ${rectificationStatusTone(plan.status)}`}>
           {rectificationStatusLabel(plan.status)}
         </span>
       </div>
 
-      <p className="mt-2 text-[11px] text-slate-500">
-        {plan.provider === 'qwen' ? 'Qwen 在线生成' : 'Mock 离线保障模式'} · {plan.model || '历史结果'}{plan.generatedAt ? ` · ${new Date(plan.generatedAt).toLocaleString('zh-CN', { hour12: false })}` : ''}
-      </p>
+      <AISourceBadge
+        provider={plan.provider}
+        model={plan.model}
+        generatedAt={plan.generatedAt}
+        fallbackReason={plan.fallbackReason}
+        kind="plan"
+        className="mt-2.5"
+      />
 
       <p className="mt-3.5 text-sm leading-6 text-slate-700">{plan.summary}</p>
 
       <div className="mt-4">
-        <AIAttribution variant="block" text="整改方案基于规则引擎输出的风险记录与本地政策库生成，AI 不参与风险定级。" />
+        <AIAttribution
+          variant="block"
+          text={
+            plan.provider === 'qwen'
+              ? '整改方案基于规则引擎输出的风险记录与本地政策库生成，AI 不参与风险定级。'
+              : '当前为固定模板整改方案（Mock 离线备用），未经大模型生成；AI 不参与风险定级。'
+          }
+        />
       </div>
 
       {/* 整改步骤 */}
@@ -229,86 +236,12 @@ export default function ReportPage() {
     return { previous, diff: compareReports(previous, report) };
   }, [report]);
 
-  // ===== 新增模块 hooks（须在 early return 之前声明） =====
-  const categoryStats = useMemo(() => {
-    if (!report) return [] as Array<{ name: string; count: number; impact: number }>;
-    const map = new Map<string, { count: number; impact: number }>();
-    for (const r of report.risks) {
-      const cur = map.get(r.category) ?? { count: 0, impact: 0 };
-      cur.count += 1;
-      cur.impact += r.impactAmount;
-      map.set(r.category, cur);
-    }
-    return Array.from(map.entries())
-      .map(([name, v]) => ({ name, ...v }))
-      .sort((a, b) => b.impact - a.impact);
-  }, [report]);
-
-  const categoryChartOption = useMemo<EChartsOption>(() => ({
-    tooltip: { trigger: 'axis', axisPointer: { type: 'shadow' } },
-    grid: { left: 12, right: 12, top: 8, bottom: 4, containLabel: true },
-    xAxis: { type: 'value', axisLine: { show: false }, axisTick: { show: false }, splitLine: { lineStyle: { color: '#f1f5f9' } }, axisLabel: { color: '#94a3b8', fontSize: 10 } },
-    yAxis: { type: 'category', data: categoryStats.map((c) => c.name), axisLine: { lineStyle: { color: '#e2e8f0' } }, axisLabel: { color: '#64748b', fontSize: 11, width: 80, overflow: 'truncate' } },
-    series: [
-      {
-        name: '风险项数',
-        type: 'bar',
-        data: categoryStats.map((c) => c.count),
-        barWidth: 14,
-        itemStyle: { color: '#1a365d', borderRadius: [0, 4, 4, 0] },
-        label: { show: true, position: 'right', color: '#475569', fontSize: 10 },
-      },
-    ],
-  }), [categoryStats]);
-
-  const levelChartOption = useMemo<EChartsOption>(() => {
-    const high = report?.risks.filter((r) => r.level === 'high').length ?? 0;
-    const medium = report?.risks.filter((r) => r.level === 'medium').length ?? 0;
-    const low = report?.risks.filter((r) => r.level === 'low').length ?? 0;
-    return {
-      tooltip: { trigger: 'item', formatter: '{b}: {c} 项 ({d}%)' },
-      legend: { bottom: 0, textStyle: { fontSize: 11, color: '#64748b' } },
-      series: [{
-        type: 'pie',
-        radius: ['48%', '74%'],
-        center: ['50%', '44%'],
-        avoidLabelOverlap: false,
-        itemStyle: { borderColor: '#fff', borderWidth: 2 },
-        label: { show: false },
-        data: [
-          { value: high, name: '高风险', itemStyle: { color: '#dc2626' } },
-          { value: medium, name: '中风险', itemStyle: { color: '#d97706' } },
-          { value: low, name: '低风险', itemStyle: { color: '#16a34a' } },
-        ].filter((d) => d.value > 0),
-      }],
-    };
-  }, [report]);
-
-  const remediationSummary = useMemo(() => {
-    if (!report) return { steps: [] as string[], materials: [] as string[], precautions: [] as string[] };
-    const steps: string[] = [];
-    const materials = new Set<string>();
-    const precautions = new Set<string>();
-    for (const r of report.risks) {
-      r.suggestion.steps.forEach((s) => steps.push(s));
-      r.suggestion.requiredMaterials.forEach((m) => materials.add(m));
-      r.suggestion.precautions.forEach((p) => precautions.add(p));
-    }
-    return {
-      steps: steps.slice(0, 8),
-      materials: Array.from(materials).slice(0, 10),
-      precautions: Array.from(precautions).slice(0, 6),
-    };
-  }, [report]);
-
   async function handleExportPdf() {
     if (!report) return;
     setExportError(null);
     try {
-      // 汇总本地所有报告（按时间正序），用于 PDF 历史趋势章节
-      const allReports = loadReports().sort((a, b) => a.createdAt.localeCompare(b.createdAt));
       await exportPdf(() => (
-        <TaxHealthReportDocument report={report} plans={plans} checklists={checklists} recheck={recheck} historyReports={allReports} />
+        <TaxHealthReportDocument report={report} plans={plans} checklists={checklists} recheck={recheck} />
       ));
     } catch (error) {
       setExportError(error instanceof Error ? error.message : 'PDF 生成失败，请稍后重试。');
@@ -329,13 +262,21 @@ export default function ReportPage() {
   const completedRisks = Object.values(report.remediationStatus ?? {}).filter((s) => s === 'completed').length;
   const totalRisks = report.risks.length;
   const doneChecklist = checklists.filter((item) => item.done).length;
-  const hasAiExplanation = Object.keys(report.aiExplanationSnapshot ?? {}).length > 0;
+  const explanationList = Object.values(report.aiExplanationSnapshot ?? {});
+  const onlineExplanations = explanationList.filter((item) => item.provider === 'qwen');
+  const onlineExplanationCount = onlineExplanations.length;
+  const mockExplanationCount = explanationList.length - onlineExplanationCount;
+  const onlineBrands = new Set(onlineExplanations.map((item) => getOnlineBrandName(item.model)));
+  const singleOnlineBrand = onlineExplanationCount > 0 && onlineBrands.size === 1 ? [...onlineBrands][0] : null;
+  const onlineExplanationPrefix =
+    singleOnlineBrand === 'DeepSeek'
+      ? 'DeepSeek 在线解释'
+      : singleOnlineBrand === 'Qwen'
+        ? 'Qwen 在线解释'
+        : '在线大模型解释';
+  const onlineShortLabel =
+    singleOnlineBrand === 'DeepSeek' ? 'DeepSeek' : singleOnlineBrand === 'Qwen' ? 'Qwen' : '在线';
   const createdAtText = new Date(report.createdAt).toLocaleString('zh-CN', { hour12: false });
-
-  // ===== 新增模块：税务画像 / 健康指数解释 / 风险分类统计 / 等级分布 / 整改摘要 =====
-  const highCount = report.risks.filter((r) => r.level === 'high').length;
-  const mediumCount = report.risks.filter((r) => r.level === 'medium').length;
-  const lowCount = report.risks.filter((r) => r.level === 'low').length;
 
   return (
     <main className="mx-auto w-full max-w-6xl space-y-7 px-4 py-8 md:px-6 md:py-10">
@@ -414,7 +355,11 @@ export default function ReportPage() {
             AI 辅助分析
           </span>
           <span>风险结论由规则引擎判定 · AI 负责解释与整改建议 · 政策依据来自本地知识库</span>
-          <span className="text-blue-200">{hasAiExplanation ? '本报告含 AI 生成内容' : '本报告暂未生成 AI 解释'}</span>
+          <span className="text-blue-200">
+            {explanationList.length > 0
+              ? `含${onlineExplanationPrefix} ${onlineExplanationCount} 条 · Mock 离线备用 ${mockExplanationCount} 条`
+              : '本报告暂未生成风险解释'}
+          </span>
         </div>
       </section>
 
@@ -440,179 +385,13 @@ export default function ReportPage() {
         <StatCard icon={ShieldCheck} tone={scoreTone(report.healthIndex) === 'good' ? 'good' : scoreTone(report.healthIndex) === 'warn' ? 'warn' : 'bad'} label="税务健康指数" value={`${report.healthIndex}/100`} detail="规则引擎加权计算" />
         <StatCard icon={ClipboardCheck} label="风险事项" value={`${report.risks.length} 项`} detail={`已完成整改 ${completedRisks} 项`} />
         <StatCard icon={CheckCircle2} tone={doneChecklist === checklists.length && checklists.length > 0 ? 'good' : 'default'} label="Checklist 进度" value={checklists.length ? `${doneChecklist}/${checklists.length}` : '—'} detail={checklists.length ? '整改任务勾选进度' : '尚未生成整改清单'} />
-        <StatCard icon={BrainCircuit} label="AI 解释覆盖" value={`${Object.keys(report.aiExplanationSnapshot ?? {}).length}/${report.risks.length}`} detail="已生成解释的风险项" />
+        <StatCard
+          icon={BrainCircuit}
+          label="AI 解释覆盖"
+          value={`${explanationList.length}/${report.risks.length}`}
+          detail={explanationList.length > 0 ? `${onlineShortLabel} ${onlineExplanationCount} · Mock ${mockExplanationCount}` : '尚未生成风险解释'}
+        />
       </section>
-
-      {/* ===== 新增：企业税务画像 + 健康指数组成解释 ===== */}
-      <section className="grid gap-5 lg:grid-cols-2">
-        <SectionCard title="企业税务画像" icon={Building2} description="基于企业基础信息与申报数据，不代表税务机关认定">
-          <div className="grid gap-4 text-sm sm:grid-cols-2">
-            <MetaItem label="所属行业" value={{ software: '软件信息技术', trade: '商贸批发', manufacturing: '制造业', catering: '餐饮服务' }[report.profile.industry] ?? report.profile.industry} />
-            <MetaItem label="成立年份" value={`${report.profile.foundedYear} 年`} />
-            <MetaItem label="纳税人类型" value={report.profile.taxpayerType === 'general' ? '一般纳税人' : '小规模纳税人'} />
-            <MetaItem label="高新技术企业" value={report.profile.isHighTechEnterprise ? '是' : '否'} />
-            <MetaItem label="主要税种" value={report.profile.mainTaxes.join('、')} />
-            <MetaItem label="员工规模" value={`${report.profile.employeeCount} 人`} />
-          </div>
-          <div className="mt-4 grid gap-3 rounded-xl border border-slate-200/70 bg-slate-50/70 p-4 text-sm sm:grid-cols-3">
-            <div className="flex items-center gap-2">
-              <TrendingUp className="size-4 text-brand-2" />
-              <div>
-                <p className="text-[11px] text-slate-400">年营业收入</p>
-                <p className="ts-tabular text-base font-semibold text-slate-900">{formatMoney(report.profile.annualRevenue)}</p>
-              </div>
-            </div>
-            <div className="flex items-center gap-2">
-              <PieChart className="size-4 text-brand-2" />
-              <div>
-                <p className="text-[11px] text-slate-400">会计收入</p>
-                <p className="ts-tabular text-base font-semibold text-slate-900">{formatMoney(report.inputSnapshot.financial.accountingRevenue)}</p>
-              </div>
-            </div>
-            <div className="flex items-center gap-2">
-              <Users className="size-4 text-brand-2" />
-              <div>
-                <p className="text-[11px] text-slate-400">进项税额</p>
-                <p className="ts-tabular text-base font-semibold text-slate-900">{formatMoney(report.inputSnapshot.invoice.inputTax)}</p>
-              </div>
-            </div>
-          </div>
-        </SectionCard>
-
-        <SectionCard title="健康指数组成解释" icon={Info} description="规则引擎加权计算，AI 不参与定级">
-          <div className="flex items-center gap-4 rounded-xl border border-brand-100 bg-brand-soft/50 p-4">
-            <div className="text-center">
-              <p className="ts-tabular text-4xl font-bold text-brand">{report.healthIndex}</p>
-              <p className="text-[11px] text-slate-500">/ 100 分</p>
-            </div>
-            <div className="flex-1 space-y-2.5">
-              <div className="flex items-center justify-between text-xs">
-                <span className="text-slate-500">风险数量权重</span>
-                <span className="ts-tabular font-medium text-slate-700">{report.risks.length} 项 · 30%</span>
-              </div>
-              <div className="flex items-center justify-between text-xs">
-                <span className="text-slate-500">风险等级权重</span>
-                <span className="ts-tabular font-medium text-slate-700">高 {highCount} / 中 {mediumCount} / 低 {lowCount} · 40%</span>
-              </div>
-              <div className="flex items-center justify-between text-xs">
-                <span className="text-slate-500">影响金额权重</span>
-                <span className="ts-tabular font-medium text-slate-700">{formatMoney(report.totalImpactAmount)} · 30%</span>
-              </div>
-            </div>
-          </div>
-          <p className="mt-4 text-xs leading-6 text-slate-500">
-            健康指数综合考虑风险数量、风险等级及影响金额三个维度。
-            高风险项扣分权重最高，影响金额越大扣分越多。
-            该指数为内部自评参考，不代表企业不存在风险，也不等同于纳税信用等级。
-          </p>
-          <div className="mt-3 flex items-start gap-2 rounded-lg bg-slate-50 px-3 py-2.5 text-[11px] leading-5 text-slate-500">
-            <Info className="mt-0.5 size-3 shrink-0 text-brand-2" />
-            指数 ≥80 为良好，≥60 需关注，&lt;60 风险较高。建议结合下方风险明细逐项复核。
-          </div>
-        </SectionCard>
-      </section>
-
-      {/* ===== 新增：风险分类统计 + 风险等级分布 ===== */}
-      <section className="grid gap-5 lg:grid-cols-2">
-        <SectionCard title="风险分类统计" icon={PieChart} description="按风险类别聚合检测结果，按影响金额降序">
-          <div className="h-[260px] w-full">
-            <ReactECharts option={categoryChartOption} theme="ud" style={{ width: '100%', height: '260px' }} opts={{ renderer: 'canvas' }} />
-          </div>
-          <div className="mt-3 grid grid-cols-2 gap-2 text-xs sm:grid-cols-3">
-            {categoryStats.map((c) => (
-              <div key={c.name} className="rounded-lg border border-slate-100 bg-slate-50/60 px-2.5 py-2">
-                <p className="truncate text-slate-600">{c.name}</p>
-                <p className="ts-tabular mt-0.5 text-sm font-semibold text-brand">{c.count} 项</p>
-                <p className="ts-tabular text-[10px] text-slate-400">影响 {formatMoney(c.impact)}</p>
-              </div>
-            ))}
-          </div>
-        </SectionCard>
-
-        <SectionCard title="风险等级分布" icon={ShieldCheck} description="高 / 中 / 低 三级分布一览">
-          <div className="grid gap-4 sm:grid-cols-[1fr_1fr]">
-            <div className="h-[200px]">
-              <ReactECharts option={levelChartOption} theme="ud" style={{ width: '100%', height: '200px' }} opts={{ renderer: 'canvas' }} />
-            </div>
-            <div className="space-y-2.5">
-              {[
-                { level: 'high' as const, label: '高风险', count: highCount, tone: 'text-status-risk', bg: 'bg-status-risk-soft border-status-risk-line' },
-                { level: 'medium' as const, label: '中风险', count: mediumCount, tone: 'text-status-warn', bg: 'bg-status-warn-soft border-status-warn-line' },
-                { level: 'low' as const, label: '低风险', count: lowCount, tone: 'text-status-ok', bg: 'bg-status-ok-soft border-status-ok-line' },
-              ].map((item) => (
-                <div key={item.level} className={`flex items-center justify-between rounded-lg border px-3 py-2.5 ${item.bg}`}>
-                  <div>
-                    <p className={`text-xs font-semibold ${item.tone}`}>{item.label}</p>
-                    <p className="text-[10px] text-slate-500">
-                      {item.level === 'high' ? '需要优先处理' : item.level === 'medium' ? '建议关注整改' : '持续监控'}
-                    </p>
-                  </div>
-                  <p className={`ts-tabular text-2xl font-bold ${item.tone}`}>{item.count}</p>
-                </div>
-              ))}
-            </div>
-          </div>
-          <div className="mt-3 rounded-lg border border-slate-100 bg-slate-50/60 px-3 py-2.5">
-            <p className="text-[11px] leading-5 text-slate-500">
-              共 <span className="ts-tabular font-semibold text-slate-800">{totalRisks}</span> 项风险，
-              高风险占比 <span className="ts-tabular font-semibold text-status-risk">{totalRisks ? Math.round((highCount / totalRisks) * 100) : 0}%</span>，
-              累计影响金额 <span className="ts-tabular font-semibold text-slate-800">{formatMoney(report.totalImpactAmount)}</span>。
-            </p>
-          </div>
-        </SectionCard>
-      </section>
-
-      {/* ===== 新增：整改建议摘要 ===== */}
-      <SectionCard title="整改建议摘要" icon={ClipboardCheck} description="聚合全部风险项的整改方向、所需材料与注意事项">
-        <div className="grid gap-5 md:grid-cols-3">
-          {/* 核心整改步骤 */}
-          <div className="rounded-xl border border-slate-200/70 bg-slate-50/60 p-4">
-            <p className="flex items-center gap-2 text-sm font-semibold text-slate-900">
-              <CheckCircle2 className="size-4 text-status-ok" />
-              核心整改步骤
-            </p>
-            <ol className="mt-3 space-y-2">
-              {remediationSummary.steps.map((step, i) => (
-                <li key={step} className="flex gap-2.5 text-xs leading-5 text-slate-600">
-                  <span className="ts-tabular flex size-4 shrink-0 items-center justify-center rounded bg-status-ok-soft text-[10px] font-semibold text-status-ok">{i + 1}</span>
-                  <span>{step}</span>
-                </li>
-              ))}
-            </ol>
-          </div>
-          {/* 所需材料 */}
-          <div className="rounded-xl border border-slate-200/70 bg-slate-50/60 p-4">
-            <p className="flex items-center gap-2 text-sm font-semibold text-slate-900">
-              <FolderCheck className="size-4 text-brand-2" />
-              所需材料清单
-            </p>
-            <div className="mt-3 flex flex-wrap gap-2">
-              {remediationSummary.materials.map((m) => (
-                <span key={m} className="rounded-md bg-white px-2 py-1 text-[11px] text-slate-600 ring-1 ring-slate-200">{m}</span>
-              ))}
-              {remediationSummary.materials.length === 0 && <p className="text-xs text-slate-400">暂无材料要求</p>}
-            </div>
-          </div>
-          {/* 注意事项 */}
-          <div className="rounded-xl border border-slate-200/70 bg-slate-50/60 p-4">
-            <p className="flex items-center gap-2 text-sm font-semibold text-slate-900">
-              <Info className="size-4 text-status-warn" />
-              注意事项
-            </p>
-            <ul className="mt-3 space-y-2">
-              {remediationSummary.precautions.map((p) => (
-                <li key={p} className="flex gap-2 text-xs leading-5 text-slate-600">
-                  <span className="mt-1.5 size-1.5 shrink-0 rounded-full bg-status-warn" />
-                  <span>{p}</span>
-                </li>
-              ))}
-            </ul>
-          </div>
-        </div>
-        <p className="mt-4 border-t border-slate-100 pt-3 text-[11px] leading-5 text-slate-400">
-          本摘要由规则引擎基于各风险项的 suggestion 字段聚合生成，不含 AI 生成内容。具体每项风险的详细整改方案与 Checklist 请参阅下方逐条风险详情。
-        </p>
-      </SectionCard>
 
       {/* ===== 风险画像 + 整改闭环进度 ===== */}
       <section className="grid gap-5 lg:grid-cols-[0.9fr_1.1fr]">
@@ -657,15 +436,15 @@ export default function ReportPage() {
             <span className="text-2xl text-slate-300">→</span>
             <div className="text-center">
               <p className="text-xs text-slate-500">整改后</p>
-              <p className="ts-tabular mt-1.5 text-3xl font-bold text-status-ok">{recheck.diff.healthIndexAfter}</p>
+              <p className={`ts-tabular mt-1.5 text-3xl font-bold ${recheck.diff.healthIndexDelta < 0 ? 'text-status-risk' : recheck.diff.healthIndexDelta > 0 ? 'text-status-ok' : 'text-slate-700'}`}>{recheck.diff.healthIndexAfter}</p>
             </div>
-            <div className="rounded-xl border border-status-ok-line bg-status-ok-soft px-4 py-2.5 text-center">
+            <div className={`rounded-xl border px-4 py-2.5 text-center ${recheck.diff.healthIndexDelta < 0 ? 'border-status-risk-line bg-status-risk-soft' : recheck.diff.healthIndexDelta > 0 ? 'border-status-ok-line bg-status-ok-soft' : 'border-slate-200 bg-white'}`}>
               <p className="text-xs text-slate-600">健康指数变化</p>
-              <p className={`ts-tabular mt-1 text-2xl font-bold ${recheck.diff.healthIndexDelta < 0 ? 'text-status-risk' : recheck.diff.healthIndexDelta > 0 ? 'text-status-ok' : 'text-slate-600'}`}>{recheck.diff.healthIndexDelta > 0 ? '+' : ''}{recheck.diff.healthIndexDelta}</p>
+              <p className={`ts-tabular mt-1 text-xl font-bold ${recheck.diff.healthIndexDelta < 0 ? 'text-status-risk' : recheck.diff.healthIndexDelta > 0 ? 'text-status-ok' : 'text-slate-600'}`}>{formatHealthScoreDelta(recheck.diff.healthIndexDelta)}</p>
             </div>
           </div>
           <div className="mt-4 grid gap-3 sm:grid-cols-3">
-            <MetaItem label="影响金额变化" value={`${formatMoney(recheck.diff.impactAmountBefore)} → ${formatMoney(recheck.diff.impactAmountAfter)}`} />
+            <MetaItem label="影响金额变化" value={`${formatMoney(recheck.diff.impactAmountBefore)} → ${formatMoney(recheck.diff.impactAmountAfter)}（${formatSignedMoneyDelta(recheck.diff.impactAmountAfter - recheck.diff.impactAmountBefore)}）`} />
             <MetaItem label="已解除风险" value={recheck.diff.resolvedRiskIds.length ? `${recheck.diff.resolvedRiskIds.length} 项` : '无'} />
             <MetaItem label="新增风险" value={recheck.diff.newRiskIds.length ? `${recheck.diff.newRiskIds.length} 项` : '无'} />
           </div>
@@ -680,6 +459,7 @@ export default function ReportPage() {
           <MetaItem label="员工人数" value={`${report.profile.employeeCount} 人`} />
           <MetaItem label="年营业收入" value={formatMoney(report.profile.annualRevenue)} />
           <MetaItem label="纳税人类型" value={report.profile.taxpayerType === 'general' ? '一般纳税人' : '小规模纳税人'} />
+          <MetaItem label="高新技术企业" value={report.profile.isHighTechEnterprise ? '是' : '否'} />
           <MetaItem label="主要税种" value={report.profile.mainTaxes.join('、')} />
         </div>
         <div className="mt-4 rounded-xl border border-slate-200/70 bg-slate-50/70 p-4">
@@ -781,10 +561,24 @@ export default function ReportPage() {
                         <span className="ts-gradient-ai flex size-6 items-center justify-center rounded-lg text-white">
                           <BrainCircuit className="size-3.5" />
                         </span>
-                        AI 智能解释
+                        {explanation.provider === 'qwen' ? 'AI 智能解释' : '风险解释（Mock 离线备用）'}
                       </p>
-                      <AIAttribution confidence={explanation.confidence} />
+                      {explanation.provider === 'qwen' ? (
+                        <AIAttribution confidence={explanation.confidence} />
+                      ) : (
+                        <span className="inline-flex items-center gap-1.5 rounded-full border border-status-warn-line bg-status-warn-soft px-2.5 py-1 text-[11px] font-medium text-status-warn">
+                          Mock 离线备用 · 非 AI 生成
+                        </span>
+                      )}
                     </div>
+                    <AISourceBadge
+                      provider={explanation.provider}
+                      model={explanation.model}
+                      generatedAt={explanation.generatedAt}
+                      fallbackReason={explanation.fallbackReason}
+                      kind="explanation"
+                      className="mt-3"
+                    />
                     <div className="mt-3 grid gap-3 text-sm leading-6 text-slate-700 md:grid-cols-2">
                       <div className="rounded-xl border border-slate-200/70 bg-white p-3.5">
                         <p className="text-xs font-semibold text-brand-2">风险是什么</p>
@@ -811,7 +605,7 @@ export default function ReportPage() {
                       </div>
                     </div>
                     <p className="mt-3 border-t border-slate-200/70 pt-2.5 text-[11px] leading-5 text-slate-500">
-                      AI 生成免责声明：{explanation.disclaimer}
+                      {explanation.provider === 'qwen' ? 'AI 生成免责声明：' : '离线备用说明：'}{explanation.disclaimer}
                     </p>
                   </div>
                 )}

@@ -23,9 +23,11 @@ export function qwenDevPlugin() {
           res.statusCode = response.status;
           response.headers.forEach((value, key) => res.setHeader(key, value));
           res.end(await response.text());
-        } catch {
+        } catch (error) {
+          console.error('[qwen-dev-proxy]', error?.name);
           res.statusCode = 503;
           res.setHeader('Content-Type', 'application/json');
+          res.setHeader('Cache-Control', 'no-store');
           res.end('{"error":"provider_unavailable"}');
         }
       });

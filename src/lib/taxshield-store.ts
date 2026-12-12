@@ -19,6 +19,8 @@ export function loadReport(): TaxHealthReport | null {
   return report ? normalizeReport(report) : null;
 }
 const REPORTS_KEY = 'taxshield_v2_reports';
+const MAX_STORED_REPORTS = 12;
+const MAX_UPLOAD_PREVIEW_ROWS = 5;
 export function loadReports(): TaxHealthReport[] {
   const reports = load<TaxHealthReport[]>(REPORTS_KEY, []).map(normalizeReport);
   const current = loadReport();
@@ -31,16 +33,24 @@ export function selectReport(reportId: string) {
 }
 export const loadHistory = () => load<AssessmentHistoryItem[]>(KEYS.history, []);
 export const loadUploads = () => load<UploadPreview[]>(KEYS.uploads, []);
-export const saveUploads = (uploads: UploadPreview[]) => save(KEYS.uploads, uploads);
+export const saveUploads = (uploads: UploadPreview[]) =>
+  save(
+    KEYS.uploads,
+    uploads.map((upload) => ({
+      ...upload,
+      rows: upload.rows.slice(0, MAX_UPLOAD_PREVIEW_ROWS),
+      sourceRows: [],
+    })),
+  );
 export const loadRectificationPlans = (reportId?: string) => load<RectificationPlan[]>(KEYS.rectificationPlans, []).filter((plan) => !reportId || plan.reportId === reportId);
 export const loadChecklists = (reportId?: string) => load<ChecklistItem[]>(KEYS.checklists, []).filter((item) => !reportId || item.reportId === reportId);
 export function saveReport(report: TaxHealthReport) {
   const reports = loadReports();
-  save(REPORTS_KEY, [report, ...reports.filter((r) => r.reportId !== report.reportId)]);
+  save(REPORTS_KEY, [report, ...reports.filter((r) => r.reportId !== report.reportId)].slice(0, MAX_STORED_REPORTS));
   save(KEYS.report, report);
   const item: AssessmentHistoryItem = { id: report.id, createdAt: report.createdAt, enterpriseName: report.profile.name, healthIndex: report.healthIndex, riskCount: report.risks.length, totalImpactAmount: report.totalImpactAmount, reportId: report.id, dataSource: report.dataSource, remediationStatus: report.remediationStatus };
   const history = loadHistory().filter((entry) => entry.reportId !== report.id);
-  save(KEYS.history, [item, ...history].slice(0, 12));
+  save(KEYS.history, [item, ...history].slice(0, MAX_STORED_REPORTS));
 }
 
 export function updateRemediationStatus(riskId: string, status: RemediationStatus) {
@@ -51,16 +61,27 @@ export function updateRemediationStatus(riskId: string, status: RemediationStatu
 
 export function saveRectificationPlan(plan: RectificationPlan) {
   const plans = loadRectificationPlans();
-  save(KEYS.rectificationPlans, [plan, ...plans.filter((item) => item.id !== plan.id)]);
+  save(
+    KEYS.rectificationPlans,
+    [plan, ...plans.filter((item) => item.id !== plan.id && !(item.reportId === plan.reportId && item.riskId === plan.riskId))],
+  );
 
-  const existingChecklist = loadChecklists().filter((item) => item.reportId === plan.reportId && item.riskId === plan.riskId);
-  if (!existingChecklist.length) {
-    const createdAt = new Date().toISOString();
-    const allItems = loadChecklists();
-    const generated = plan.steps.map((content, index) => ({ id: `check-${plan.id}-${index + 1}`, riskId: plan.riskId, reportId: plan.reportId, content, done: false, createdAt }));
-    save(KEYS.checklists, [...allItems, ...generated]);
-  }
-  updateRectificationState(plan.reportId, plan.riskId);
+  const createdAt = new Date().toISOString();
+  const retainedItems = loadChecklists().filter(
+    (item) => !(item.reportId === plan.reportId && item.riskId === plan.riskId),
+  );
+  const planKey = plan.id || `rectification-${plan.reportId}-${plan.riskId}`;
+  const generated: ChecklistItem[] = plan.steps.map((content, index) => ({
+    id: `check-${planKey}-${index + 1}`,
+    riskId: plan.riskId,
+    reportId: plan.reportId,
+    content,
+    done: false,
+    createdAt,
+  }));
+  const nextChecklists = [...retainedItems, ...generated];
+  save(KEYS.checklists, nextChecklists);
+  updateRectificationState(plan.reportId, plan.riskId, nextChecklists);
 }
 
 export function toggleChecklistItem(itemId: string) {
@@ -75,17 +96,35 @@ export function toggleChecklistItem(itemId: string) {
 
 function updateRectificationState(reportId: string, riskId: string, checklistItems = loadChecklists()) {
   const items = checklistItems.filter((item) => item.reportId === reportId && item.riskId === riskId);
-  if (!items.length) return;
-  const status: RemediationStatus = items.every((item) => item.done) ? 'completed' : items.some((item) => item.done) ? 'in-progress' : 'pending';
+  const status: RemediationStatus = !items.length
+    ? 'pending'
+    : items.every((item) => item.done)
+      ? 'completed'
+      : items.some((item) => item.done)
+        ? 'in-progress'
+        : 'pending';
   const plans = loadRectificationPlans();
   save(KEYS.rectificationPlans, plans.map((plan) => plan.reportId === reportId && plan.riskId === riskId ? { ...plan, status } : plan));
 
-  const report = loadReport();
-  if (!report || report.reportId !== reportId) return;
-  saveReport({
-    ...report,
-    remediationStatus: { ...report.remediationStatus, [riskId]: status },
-  });
+  const current = loadReport();
+  if (current && current.reportId === reportId) {
+    saveReport({
+      ...current,
+      remediationStatus: { ...current.remediationStatus, [riskId]: status },
+    });
+    return;
+  }
+  const archived = load<TaxHealthReport[]>(REPORTS_KEY, []);
+  if (archived.some((entry) => entry.reportId === reportId)) {
+    save(
+      REPORTS_KEY,
+      archived.map((entry) =>
+        entry.reportId === reportId
+          ? { ...entry, remediationStatus: { ...entry.remediationStatus, [riskId]: status } }
+          : entry,
+      ),
+    );
+  }
 }
 
 export function saveAIExplanation(explanation: AIExplanation) {

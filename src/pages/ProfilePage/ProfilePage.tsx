@@ -3,6 +3,7 @@ import { Building2, Save, Store } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
+import { Switch } from '@/components/ui/switch';
 import { PageTitle, SectionCard } from '@/components/TaxShieldPrimitives';
 import { loadProfile, saveProfile } from '@/lib/taxshield-store';
 import type { EnterpriseProfile, Industry, TaxpayerType } from '@/modules/domain/types';
@@ -12,7 +13,10 @@ const INDUSTRY_LABEL: Record<Industry, string> = { software: '软件信息服务
 export default function ProfilePage() {
   const [profile, setProfile] = useState(loadProfile);
   const [saved, setSaved] = useState(false);
-  const update = (key: keyof EnterpriseProfile, value: string | number | boolean | string[] | undefined) => setProfile((current) => ({ ...current, [key]: value } as EnterpriseProfile));
+  const update = (key: keyof EnterpriseProfile, value: string | number | boolean | string[] | undefined) => {
+    setSaved(false);
+    setProfile((current) => ({ ...current, [key]: value } as EnterpriseProfile));
+  };
 
   return (
     <main className="mx-auto w-full max-w-5xl space-y-7 px-4 py-8 md:px-6 md:py-10">
@@ -53,6 +57,22 @@ export default function ProfilePage() {
             <div>
               <Label>年营业收入（元）</Label>
               <Input className="mt-2" type="number" value={profile.annualRevenue} onChange={(event) => update('annualRevenue', Number(event.target.value))} />
+            </div>
+            <div className="flex items-center justify-between gap-3 rounded-xl border border-slate-200 bg-slate-50/70 px-4 py-3">
+              <div>
+                <Label htmlFor="high-tech-enterprise-switch" className="cursor-pointer text-sm font-medium text-slate-800">
+                  高新技术企业资质
+                </Label>
+                <p className="mt-1 text-xs leading-5 text-slate-500">
+                  开启后按已具备高新资质评估研发费用优惠（不再触发研发优惠可能漏享提示）
+                </p>
+              </div>
+              <Switch
+                id="high-tech-enterprise-switch"
+                aria-label="高新技术企业资质"
+                checked={Boolean(profile.isHighTechEnterprise)}
+                onCheckedChange={(checked) => update('isHighTechEnterprise', checked)}
+              />
             </div>
             <div className="rounded-xl bg-brand-soft px-4 py-3 text-xs leading-5 text-slate-600">
               <p className="font-medium text-brand">主要税种</p>

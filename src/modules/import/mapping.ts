@@ -1,4 +1,5 @@
 import type { FinancialData, InvoiceData, MonthlyTrendData, TaxDataBundle, TaxDeclarationData, UploadPreview } from '@/modules/domain/types';
+import { REQUIRED_UPLOAD_FIELDS } from './file-parser';
 
 type CellValue = string | number | null | undefined;
 
@@ -15,48 +16,70 @@ const columnValues = (preview: UploadPreview, field: string): CellValue[] => {
 
 const sum = (values: CellValue[]) => values.reduce<number>((total, value) => total + numberOf(value), 0);
 
+const clamp01 = (value: number) => Math.min(1, Math.max(0, Number.isFinite(value) ? value : 0));
+
+const isRedMarker = (value: CellValue) => /红|负|^是$|^true$|^y$/i.test(String(value ?? '').trim());
+
 const requireMapped = (preview: UploadPreview, fields: string[]) => fields.every((field) => Boolean(preview.mapping[field]));
 
 export function mapFinancial(preview: UploadPreview): FinancialData | null {
-  const required = ['accountingRevenue', 'operatingCost', 'sellingExpenses', 'adminExpenses', 'rAndDExpenses', 'totalProfit'];
-  if (!requireMapped(preview, required)) return null;
+  if (!requireMapped(preview, REQUIRED_UPLOAD_FIELDS.financial)) return null;
   return {
     accountingRevenue: sum(columnValues(preview, 'accountingRevenue')),
     operatingCost: sum(columnValues(preview, 'operatingCost')),
     sellingExpenses: sum(columnValues(preview, 'sellingExpenses')),
     adminExpenses: sum(columnValues(preview, 'adminExpenses')),
-    rAndDExpenses: sum(columnValues(preview, 'rAndDExpenses')),
+    rAndDExpenses: preview.mapping.rAndDExpenses ? sum(columnValues(preview, 'rAndDExpenses')) : 0,
     totalProfit: sum(columnValues(preview, 'totalProfit')),
   };
 }
 
 export function mapInvoice(preview: UploadPreview): InvoiceData | null {
-  if (!requireMapped(preview, ['amount', 'tax', 'counterparty'])) return null;
+  if (!requireMapped(preview, REQUIRED_UPLOAD_FIELDS.invoice)) return null;
   const amountHeader = preview.mapping.amount;
+  const taxHeader = preview.mapping.tax;
   const counterpartyHeader = preview.mapping.counterparty;
   const redHeader = preview.mapping.redFlag;
-  const supplierAmounts = new Map<string, number>();
+  const abnormalHeader = preview.mapping.abnormalInvoiceAmount;
+  const supplierNetAmounts = new Map<string, number>();
+  let netInvoicedRevenue = 0;
+  let netOutputTax = 0;
   let redInvoiceAmount = 0;
   preview.sourceRows.forEach((row) => {
-    const amount = numberOf(row[amountHeader]);
+    const rawAmount = numberOf(row[amountHeader]);
+    const rawTax = numberOf(row[taxHeader]);
+    const flaggedRed = redHeader ? isRedMarker(row[redHeader]) : false;
+    const isRed = flaggedRed || rawAmount < 0;
+    const netAmount = isRed ? -Math.abs(rawAmount) : rawAmount;
+    const netTax = flaggedRed || rawTax < 0 ? -Math.abs(rawTax) : rawTax;
     const counterparty = String(row[counterpartyHeader] ?? '未标注交易方').trim() || '未标注交易方';
-    supplierAmounts.set(counterparty, (supplierAmounts.get(counterparty) ?? 0) + amount);
-    if (redHeader && /红|负/.test(String(row[redHeader] ?? ''))) redInvoiceAmount += amount;
+    supplierNetAmounts.set(counterparty, (supplierNetAmounts.get(counterparty) ?? 0) + netAmount);
+    netInvoicedRevenue += netAmount;
+    netOutputTax += netTax;
+    if (isRed) redInvoiceAmount += Math.abs(rawAmount);
   });
-  const invoicedRevenue = sum(columnValues(preview, 'amount'));
-  const largestSupplierAmount = Math.max(0, ...supplierAmounts.values());
+  const invoicedRevenue = Math.max(0, netInvoicedRevenue);
+  const outputTax = Math.max(0, netOutputTax);
+  const inputTax = preview.mapping.inputTax ? Math.max(0, sum(columnValues(preview, 'inputTax'))) : 0;
+  const abnormalInvoiceAmount = abnormalHeader
+    ? preview.sourceRows.reduce((total, row) => total + Math.abs(numberOf(row[abnormalHeader])), 0)
+    : 0;
+  const positiveSupplierNets = Array.from(supplierNetAmounts.values(), (net) => Math.max(0, net));
+  const totalPositiveNet = positiveSupplierNets.reduce((total, val) => total + val, 0);
+  const largestSupplierNet = Math.max(0, ...positiveSupplierNets);
+  const supplierConcentration = totalPositiveNet > 0 ? clamp01(largestSupplierNet / totalPositiveNet) : 0;
   return {
     invoicedRevenue,
-    outputTax: sum(columnValues(preview, 'tax')),
-    inputTax: 0,
-    supplierConcentration: invoicedRevenue > 0 ? largestSupplierAmount / invoicedRevenue : 0,
+    outputTax,
+    inputTax,
+    supplierConcentration,
     redInvoiceAmount,
-    abnormalInvoiceAmount: 0,
+    abnormalInvoiceAmount,
   };
 }
 
 export function mapDeclaration(preview: UploadPreview): TaxDeclarationData | null {
-  if (!requireMapped(preview, ['declaredRevenue', 'vatPayable', 'corporateIncomeTaxPayable'])) return null;
+  if (!requireMapped(preview, REQUIRED_UPLOAD_FIELDS.declaration)) return null;
   return {
     declaredRevenue: sum(columnValues(preview, 'declaredRevenue')),
     vatPayable: sum(columnValues(preview, 'vatPayable')),

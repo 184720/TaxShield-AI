@@ -17,3 +17,25 @@ export function compareReports(previous: TaxHealthReport, current: TaxHealthRepo
   };
 }
 
+export function formatHealthScoreDelta(delta: number): string {
+  const clean = Number.isFinite(delta) ? Math.round(delta) : 0;
+  if (clean > 0) return `提升 +${clean} 分`;
+  if (clean < 0) return `下降 ${Math.abs(clean)} 分`;
+  return '持平 0 分';
+}
+
+export function formatSignedDelta(delta: number, unit = ''): string {
+  const clean = Number.isFinite(delta) ? (Object.is(delta, -0) ? 0 : delta) : 0;
+  if (clean > 0) return `+${clean.toLocaleString('zh-CN')}${unit}`;
+  if (clean < 0) return `-${Math.abs(clean).toLocaleString('zh-CN')}${unit}`;
+  return `0${unit}`;
+}
+
+export function formatSignedMoneyDelta(delta: number): string {
+  const clean = Number.isFinite(delta) ? Math.round(delta) : 0;
+  if (clean > 0) return `+¥${clean.toLocaleString('zh-CN')}`;
+  if (clean < 0) return `-¥${Math.abs(clean).toLocaleString('zh-CN')}`;
+  return '¥0';
+}
+
+

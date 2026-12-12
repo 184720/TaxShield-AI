@@ -1,9 +1,6 @@
 import { Routes, Route, Navigate } from "react-router-dom";
 import { Layout } from "@/components/Layout";
 import NotFoundPage from "@/pages/NotFoundPage/NotFoundPage";
-import DataInputPage from "@/pages/DataInputPage/DataInputPage";
-import RiskResultPage from "@/pages/RiskResultPage/RiskResultPage";
-import SuggestionPage from "@/pages/SuggestionPage/SuggestionPage";
 import DashboardPage from '@/pages/DashboardPage/DashboardPage';
 import ProfilePage from '@/pages/ProfilePage/ProfilePage';
 import UploadPage from '@/pages/UploadPage/UploadPage';
@@ -24,8 +21,6 @@ export default function App() {
         <Route path="report" element={<ReportPage />} />
         <Route path="history" element={<HistoryPage />} />
         <Route path="recheck/:reportId" element={<RecheckPage />} />
-        <Route path="result" element={<RiskResultPage />} />
-        <Route path="suggestions" element={<SuggestionPage />} />
       </Route>
       <Route path="*" element={<NotFoundPage />} />
     </Routes>

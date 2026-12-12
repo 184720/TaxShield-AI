@@ -1,5 +1,6 @@
 import type { RiskRecord } from '@/modules/domain/types';
 import type { RectificationPlan } from '@/modules/rectification';
+import { getFallbackReason } from './fallback-reason';
 import { generateQwenRemediation } from './qwen-provider';
 
 const recentPlans = new Map<string, { value: RectificationPlan; expiresAt: number }>();
@@ -24,18 +25,32 @@ export async function generateRemediationPlan(riskRecord: RiskRecord, reportId: 
   const key = `${reportId}:${riskRecord.id}`;
   const cached = recentPlans.get(key);
   if (cached && cached.expiresAt > Date.now()) return cached.value;
+  let fallbackReason = 'unknown_error';
   try {
     const value = await generateQwenRemediation(riskRecord, reportId);
-    recentPlans.set(key, { value, expiresAt: Date.now() + REMEDIATION_COOLDOWN_MS });
+    if (value.provider === 'qwen') {
+      recentPlans.set(key, { value, expiresAt: Date.now() + REMEDIATION_COOLDOWN_MS });
+    }
     return value;
-  } catch { /* offline/error/schema fallback */ }
+  } catch (error) {
+    fallbackReason = getFallbackReason(error);
+  }
   const template = REMEDIATION_TEMPLATES[riskRecord.id] ?? {
     summary: `目标：针对“${riskRecord.riskName}”完成资料核验与内部复核。`,
     steps: riskRecord.suggestion.steps,
     requiredMaterials: riskRecord.suggestion.requiredMaterials,
     precautions: riskRecord.suggestion.precautions,
   };
-  const value: RectificationPlan = { id: `rectification-${reportId}-${riskRecord.id}`, riskId: riskRecord.id, reportId, ...template, status: 'pending', provider: 'mock', model: 'fixed-template-v1', generatedAt: new Date().toISOString() };
-  recentPlans.set(key, { value, expiresAt: Date.now() + REMEDIATION_COOLDOWN_MS });
+  const value: RectificationPlan = {
+    id: `rectification-${reportId}-${riskRecord.id}`,
+    riskId: riskRecord.id,
+    reportId,
+    ...template,
+    status: 'pending',
+    provider: 'mock',
+    model: 'fixed-template-v1',
+    generatedAt: new Date().toISOString(),
+    fallbackReason,
+  };
   return value;
 }

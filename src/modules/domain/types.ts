@@ -158,6 +158,7 @@ export interface AIExplanation {
   provider: 'qwen' | 'mock';
   model: string;
   generatedAt: string;
+  fallbackReason?: string;
 }
 
 export interface AssessmentHistoryItem {

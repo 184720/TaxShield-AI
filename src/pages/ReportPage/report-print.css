@@ -112,12 +112,6 @@
   font-weight: 700;
   letter-spacing: 2px;
 }
-.ts-cover .ts-brand-cn {
-  margin-top: 4px;
-  font-size: 14px;
-  letter-spacing: 8px;
-  color: #a8bad6;
-}
 .ts-cover .ts-cover-title {
   margin-top: 18px;
   font-size: 26px;
@@ -332,58 +326,6 @@
 .ts-ai-note strong {
   color: var(--ai);
 }
-.ts-ai-panel {
-  margin-top: 14px;
-  border: 1px solid #dbe4fb;
-  border-radius: 6px;
-  background: linear-gradient(180deg, #f8faff 0%, #ffffff 100%);
-  padding: 14px 16px;
-}
-.ts-ai-panel .ts-h3:first-child {
-  margin-top: 0;
-}
-.ts-step-list {
-  margin: 4px 0 0;
-  padding-left: 22px;
-}
-.ts-step-list li {
-  margin: 4px 0;
-}
-.ts-capability-grid {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 12px;
-  margin: 18px 0;
-}
-.ts-capability-grid > div {
-  min-height: 88px;
-  border: 1px solid var(--line);
-  border-top: 3px solid var(--brand-2);
-  border-radius: 5px;
-  background: var(--soft);
-  padding: 12px 14px;
-}
-.ts-capability-grid strong,
-.ts-capability-grid span {
-  display: block;
-}
-.ts-capability-grid strong {
-  margin-bottom: 6px;
-  color: var(--brand);
-  font-size: 13px;
-}
-.ts-capability-grid span {
-  color: #475569;
-  font-size: 11px;
-}
-.ts-empty-note {
-  margin: 14px 0;
-  border: 1px dashed #b8c5d8;
-  border-radius: 5px;
-  background: var(--soft);
-  padding: 14px;
-  color: var(--muted);
-}
 
 /* ============ 风险详情 ============ */
 .ts-risk-head {
@@ -445,10 +387,6 @@
   color: var(--muted);
   text-decoration: line-through;
 }
-.ts-plan-meta {
-  font-size: 9.5px;
-  color: var(--muted);
-}
 .ts-summary {
   margin-top: 14px;
   font-weight: 600;
@@ -480,20 +418,28 @@
 .ts-recheck-num.up strong {
   color: #15803d;
 }
+.ts-recheck-num.down strong {
+  color: var(--risk);
+}
 .ts-recheck-arrow {
   font-size: 26px;
   color: var(--muted);
 }
 .ts-recheck-delta {
-  font-size: 15px;
+  font-size: 13px;
   font-weight: 700;
   color: #15803d;
+  text-align: center;
+}
+.ts-recheck-delta.down {
+  color: var(--risk);
+}
+.ts-recheck-delta.flat {
+  color: var(--muted);
 }
 .ts-recheck-delta strong {
-  font-size: 26px;
-}
-.ts-diff-table {
-  margin: 12px 0;
+  display: block;
+  font-size: 22px;
 }
 
 /* ============ 页脚 ============ */

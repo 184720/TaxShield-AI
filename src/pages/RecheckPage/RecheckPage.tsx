@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
-import { RotateCcw, Sparkles, TrendingUp } from 'lucide-react';
+import { RotateCcw, Sparkles, Trash2, TrendingUp } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { PageTitle, SectionCard } from '@/components/TaxShieldPrimitives';
 import { loadReportById, saveReport } from '@/lib/taxshield-store';
@@ -82,12 +82,35 @@ export default function RecheckPage() {
         </SectionCard>
 
         <SectionCard title="月度趋势" action={<Button type="button" variant="outline" onClick={() => setData({ ...data, availability: { ...data.availability, monthlyTrend: true }, monthlyTrend: [...data.monthlyTrend, { month: '', revenue: Number.NaN, cost: Number.NaN, expenses: Number.NaN }] })}>增加月份</Button>}>
-          {data.monthlyTrend.map((month, index) => (
-            <div key={index} className="mb-4 grid gap-3 border-b border-slate-100 pb-4 last:mb-0 last:border-0 last:pb-0 md:grid-cols-4">
-              <label className="grid gap-1 text-sm"><span className="text-slate-500">月份</span><input className="h-10 rounded-md border border-input bg-white px-3" value={month.month} onChange={(e) => setData({ ...data, monthlyTrend: data.monthlyTrend.map((m, i) => (i === index ? { ...m, month: e.target.value } : m)) })} /></label>
-              {(['revenue', 'cost', 'expenses'] as const).map((key) => field(key, month[key], (value) => setData({ ...data, availability: { ...data.availability, monthlyTrend: true }, monthlyTrend: data.monthlyTrend.map((m, i) => (i === index ? { ...m, [key]: value } : m)) })))}
-            </div>
-          ))}
+          {data.monthlyTrend.length === 0 ? (
+            <p className="text-sm text-slate-400">当前暂无月度趋势记录，可点击右上角「增加月份」补充。</p>
+          ) : (
+            data.monthlyTrend.map((month, index) => (
+              <div key={index} className="mb-4 grid items-end gap-3 border-b border-slate-100 pb-4 last:mb-0 last:border-0 last:pb-0 md:grid-cols-[1fr_1fr_1fr_1fr_auto]">
+                <label className="grid gap-1 text-sm"><span className="text-slate-500">月份</span><input className="h-10 rounded-md border border-input bg-white px-3" value={month.month} onChange={(e) => setData({ ...data, monthlyTrend: data.monthlyTrend.map((m, i) => (i === index ? { ...m, month: e.target.value } : m)) })} /></label>
+                {(['revenue', 'cost', 'expenses'] as const).map((key) => field(key, month[key], (value) => setData({ ...data, availability: { ...data.availability, monthlyTrend: true }, monthlyTrend: data.monthlyTrend.map((m, i) => (i === index ? { ...m, [key]: value } : m)) })))}
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  className="h-10 gap-1 text-slate-500 hover:border-rose-200 hover:bg-rose-50 hover:text-rose-600"
+                  disabled={data.monthlyTrend.length <= 1}
+                  title={data.monthlyTrend.length <= 1 ? '至少保留 1 条月度记录' : '删除该月份记录'}
+                  aria-label={`删除第 ${index + 1} 条月份记录`}
+                  onClick={() => {
+                    if (data.monthlyTrend.length <= 1) return;
+                    setData({ ...data, monthlyTrend: data.monthlyTrend.filter((_, i) => i !== index) });
+                  }}
+                >
+                  <Trash2 className="size-4" />
+                  删除
+                </Button>
+              </div>
+            ))
+          )}
+          {data.monthlyTrend.length <= 1 && (
+            <p className="mt-2 text-xs text-slate-400">至少保留 1 条月度记录；趋势异常规则需至少 2 期完整数据参与评估。</p>
+          )}
         </SectionCard>
 
         {error && <p role="alert" className="rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700">{error}</p>}

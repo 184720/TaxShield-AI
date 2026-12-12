@@ -16,7 +16,7 @@ import {
   StatCard,
   StatusDot,
 } from '@/components/TaxShieldPrimitives';
-import AIAssistantWidget from '@/components/AIAssistantWidget';
+import AISourceBadge from '@/components/AISourceBadge';
 import { explainRisk } from '@/modules/ai';
 import type { AIExplanation } from '@/modules/domain/types';
 import { loadReport, saveAIExplanation } from '@/lib/taxshield-store';
@@ -75,12 +75,14 @@ function ExplanationCard({ explanation }: { explanation: AIExplanation }) {
 
   return (
     <div className="mt-4">
-      <div className="mb-3 flex flex-wrap items-center gap-2 text-[11px]">
-        <span className={`rounded-full px-2.5 py-1 font-semibold ${explanation.provider === 'qwen' ? 'bg-status-ok-soft text-status-ok' : 'bg-status-warn-soft text-status-warn'}`}>
-          {explanation.provider === 'qwen' ? 'Qwen 在线生成' : 'Mock 离线保障模式'}
-        </span>
-        <span className="text-slate-400">{explanation.model || '历史结果'}{explanation.generatedAt ? ` · ${new Date(explanation.generatedAt).toLocaleString('zh-CN', { hour12: false })}` : ''}</span>
-      </div>
+      <AISourceBadge
+        provider={explanation.provider}
+        model={explanation.model}
+        generatedAt={explanation.generatedAt}
+        fallbackReason={explanation.fallbackReason}
+        kind="explanation"
+        className="mb-3"
+      />
       <div className="grid gap-3 text-sm leading-6 text-slate-700 md:grid-cols-2">
         {blocks.map((block) => (
           <div key={block.index} className={`rounded-xl border border-slate-200/70 bg-white p-4 ${block.span ? 'md:col-span-2' : ''}`}>
@@ -94,7 +96,7 @@ function ExplanationCard({ explanation }: { explanation: AIExplanation }) {
       </div>
       <p className="mt-3 flex items-start gap-2 border-t border-slate-100 pt-3 text-xs leading-5 text-slate-500">
         <ShieldCheck className="mt-0.5 size-3.5 shrink-0 text-slate-400" />
-        AI 生成免责声明：{explanation.disclaimer}
+        {explanation.provider === 'qwen' ? 'AI 生成免责声明：' : '离线备用说明：'}{explanation.disclaimer}
       </p>
     </div>
   );
@@ -298,7 +300,13 @@ export default function RiskAnalysisPage() {
                       AI 风险解释
                     </h3>
                     {explanation ? (
-                      <AIAttribution confidence={explanation.confidence} />
+                      explanation.provider === 'qwen' ? (
+                        <AIAttribution confidence={explanation.confidence} />
+                      ) : (
+                        <span className="inline-flex items-center gap-1.5 rounded-full border border-status-warn-line bg-status-warn-soft px-2.5 py-1 text-[11px] font-medium text-status-warn">
+                          Mock 离线备用 · 非 AI 生成
+                        </span>
+                      )
                     ) : (
                       <span className="text-[11px] text-slate-400">尚未生成</span>
                     )}
@@ -320,7 +328,7 @@ export default function RiskAnalysisPage() {
                         disabled={loading}
                       >
                         <RefreshCw className="size-3.5" />
-                        重新生成 AI 解释
+                        {explanation.provider === 'mock' ? '重试在线 AI 解释' : '重新生成 AI 解释'}
                       </Button>
                     </>
                   ) : (
@@ -397,11 +405,8 @@ export default function RiskAnalysisPage() {
       </section>
 
       <ComplianceNote>
-        当前默认解释服务：Qwen 在线 Provider（失败时自动切换 Mock）。每条结果会单独标注真实来源。风险结论、等级与影响金额始终由 Risk Engine V2 生成，AI 仅负责基于上述证据的解释与整改建议，且政策依据全部来自本地知识库。
+        默认调用在线大模型服务（DeepSeek / Qwen）；失败时降级为 Mock 离线备用解释并标注原因，可立即重试。风险结论、等级与影响金额始终由 Risk Engine V2 生成，AI 仅负责基于上述证据的解释与整改建议，且政策依据全部来自本地知识库。
       </ComplianceNote>
-
-      {/* ===== 税智盾 AI 助手（右下角悬浮入口，仅在此页可见） ===== */}
-      <AIAssistantWidget report={report} />
     </main>
   );
 }

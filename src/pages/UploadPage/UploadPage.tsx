@@ -6,7 +6,7 @@ import { PageTitle, SectionCard } from '@/components/TaxShieldPrimitives';
 import { loadProfile, saveReport, saveUploads } from '@/lib/taxshield-store';
 import { WUHAN_ZHICHUANG_DATA } from '@/modules/domain/demo-data';
 import { buildTaxDataBundle } from '@/modules/import/mapping';
-import { parseSpreadsheet, UPLOAD_FIELDS } from '@/modules/import/file-parser';
+import { applyFieldMapping, getUploadFieldLabel, parseSpreadsheet, UPLOAD_FIELD_META, UPLOAD_FIELDS } from '@/modules/import/file-parser';
 import type { UploadKind } from '@/modules/import/types';
 import { runRiskEngine } from '@/modules/risk-engine';
 import type { UploadPreview } from '@/modules/domain/types';
@@ -23,7 +23,11 @@ export default function UploadPage() {
   const [message, setMessage] = useState('');
   const [running, setRunning] = useState(false);
   const handleFile = useCallback(async (kind: UploadKind, file?: File) => { if (!file) return; try { const parsed = await parseSpreadsheet(file, kind); setPreviews((current) => ({ ...current, [kind]: parsed })); setMessage(`已在浏览器本地读取 ${file.name}，共 ${parsed.rowCount} 行。`); } catch { setMessage('文件读取失败，请确认文件格式为 xlsx、xls 或 csv。'); } }, []);
-  const setMapping = (kind: UploadKind, field: string, value: string) => setPreviews((current) => ({ ...current, [kind]: current[kind] ? { ...current[kind], mapping: { ...current[kind].mapping, [field]: value }, missingFields: current[kind].missingFields.filter((item) => item !== field) } : undefined }));
+  const setMapping = (kind: UploadKind, field: string, value: string) =>
+    setPreviews((current) => ({
+      ...current,
+      [kind]: current[kind] ? applyFieldMapping(current[kind], field, value) : undefined,
+    }));
   const runUploaded = () => { const result = buildTaxDataBundle(previews); if (!result.data) { setMessage(`数据不足：请完成 ${result.missing.join('、')} 映射。`); return; } const report = runRiskEngine(loadProfile(), result.data, 'uploaded'); saveUploads(Object.values(previews).filter(Boolean) as UploadPreview[]); saveReport(report); navigate('/risk-analysis'); };
   const startDemo = () => { setRunning(true); window.setTimeout(() => { saveReport(runRiskEngine(loadProfile(), WUHAN_ZHICHUANG_DATA, 'demo')); navigate('/risk-analysis'); }, 350); };
 
@@ -59,7 +63,16 @@ export default function UploadPage() {
               <label className="mt-5 flex cursor-pointer flex-col items-center rounded-xl border border-dashed border-slate-300 bg-slate-50 px-3 py-5 text-center hover:border-brand-2">
                 <UploadCloud className="size-5 text-slate-400" />
                 <span className="mt-2 text-xs text-slate-500">选择 .xlsx / .xls / .csv</span>
-                <input className="sr-only" type="file" accept=".xlsx,.xls,.csv" onChange={(event) => void handleFile(item.kind, event.target.files?.[0])} />
+                <input
+                  className="sr-only"
+                  type="file"
+                  accept=".xlsx,.xls,.csv"
+                  onChange={(event) => {
+                    const selected = event.target.files?.[0];
+                    event.target.value = '';
+                    void handleFile(item.kind, selected);
+                  }}
+                />
               </label>
               {preview ? <p className="mt-3 flex items-center gap-1 text-xs text-emerald-600"><CheckCircle2 className="size-3.5" />{preview.fileName} · {preview.rowCount} 行</p> : <p className="mt-3 text-xs text-slate-400">尚未选择文件</p>}
             </section>
@@ -76,16 +89,37 @@ export default function UploadPage() {
               <div key={item.kind} className="mt-6 border-t border-slate-100 pt-5 first:mt-0 first:border-t-0 first:pt-0">
                 <p className="font-medium text-slate-800">{item.name} · 工作表：{preview.sheetName}</p>
                 <div className="mt-3 grid gap-3 md:grid-cols-3">
-                  {UPLOAD_FIELDS[item.kind].map((field) => (
-                    <label key={field} className="text-xs text-slate-500">{field}
-                      <select className="mt-1 h-9 w-full rounded-md border border-slate-200 bg-white px-2 text-sm text-slate-700" value={preview.mapping[field] ?? ''} onChange={(event) => setMapping(item.kind, field, event.target.value)}>
-                        <option value="">未映射</option>
-                        {preview.headers.map((header) => <option key={header} value={header}>{header}</option>)}
-                      </select>
-                    </label>
-                  ))}
+                  {UPLOAD_FIELDS[item.kind].map((field) => {
+                    const meta = UPLOAD_FIELD_META[item.kind][field];
+                    const label = meta?.label ?? field;
+                    const isRequired = Boolean(meta?.required);
+                    return (
+                      <label key={field} className="text-xs text-slate-600">
+                        <span className="inline-flex items-center gap-1.5">
+                          <span className="font-medium text-slate-700">{label}</span>
+                          <span
+                            className={
+                              isRequired
+                                ? 'rounded bg-rose-50 px-1.5 py-0.5 text-[11px] font-medium text-rose-600'
+                                : 'rounded bg-slate-100 px-1.5 py-0.5 text-[11px] text-slate-500'
+                            }
+                          >
+                            {isRequired ? '必填' : '可选'}
+                          </span>
+                        </span>
+                        <select className="mt-1 h-9 w-full rounded-md border border-slate-200 bg-white px-2 text-sm text-slate-700" value={preview.mapping[field] ?? ''} onChange={(event) => setMapping(item.kind, field, event.target.value)}>
+                          <option value="">未映射</option>
+                          {preview.headers.map((header) => <option key={header} value={header}>{header}</option>)}
+                        </select>
+                      </label>
+                    );
+                  })}
                 </div>
-                {preview.missingFields.length > 0 && <p className="mt-3 text-xs text-rose-600">待映射字段：{preview.missingFields.join('、')}</p>}
+                {preview.missingFields.length > 0 && (
+                  <p className="mt-3 text-xs text-rose-600">
+                    待映射必填字段：{preview.missingFields.map((field) => getUploadFieldLabel(item.kind, field)).join('、')}
+                  </p>
+                )}
                 <div className="mt-4 overflow-x-auto"><table className="w-full text-left text-xs"><thead><tr>{preview.headers.map((header) => <th className="border-b bg-slate-50 px-2 py-2 text-slate-500" key={header}>{header}</th>)}</tr></thead><tbody>{preview.rows.map((row, index) => <tr key={index}>{preview.headers.map((header) => <td className="border-b px-2 py-2 text-slate-600" key={header}>{String(row[header] ?? '')}</td>)}</tr>)}</tbody></table></div>
               </div>
             );

@@ -2,6 +2,7 @@ import { Outlet } from 'react-router-dom';
 import { useEffect } from 'react';
 import Header from '@/components/Header';
 import Footer from '@/components/Footer';
+import ContactWidget from '@/components/ContactWidget';
 
 export const Layout = () => {
   useEffect(() => {
@@ -15,6 +16,7 @@ export const Layout = () => {
         <Outlet />
       </div>
       <Footer />
+      <ContactWidget />
     </div>
   );
 };

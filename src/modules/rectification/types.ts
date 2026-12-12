@@ -12,6 +12,7 @@ export interface RectificationPlan {
   provider: 'qwen' | 'mock';
   model: string;
   generatedAt: string;
+  fallbackReason?: string;
 }
 
 export interface ChecklistItem {

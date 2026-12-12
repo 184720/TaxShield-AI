@@ -13,11 +13,8 @@ import {
   Sparkles,
   TrendingUp,
 } from 'lucide-react';
-import ReactECharts from 'echarts-for-react';
-import type { EChartsOption } from 'echarts';
 import { Link, useNavigate } from 'react-router-dom';
 import { Button } from '@/components/ui/button';
-import AIAssistantWidget from '@/components/AIAssistantWidget';
 import {
   ComplianceNote,
   EmptyReport,
@@ -58,51 +55,12 @@ export default function DashboardPage() {
   const report = useMemo(loadReport, []);
   const history = useMemo(loadHistory, []);
   const [demoRunning, setDemoRunning] = useState(false);
-  const [aiOpen, setAiOpen] = useState(false);
 
   const highCount = report?.risks.filter((risk) => risk.level === 'high').length ?? 0;
   const mediumCount = report?.risks.filter((risk) => risk.level === 'medium').length ?? 0;
   const lowCount = report?.risks.filter((risk) => risk.level === 'low').length ?? 0;
   const healthTone = !report ? 'default' : scoreTone(report.healthIndex);
   const topRisks = report ? pickTopRisks(report.risks, 3) : [];
-
-  // 经营趋势：仅当拥有 ≥2 期月度数据时渲染真实图表，否则展示空状态说明
-  const trendChartOption = useMemo<EChartsOption | null>(() => {
-    const trend = report?.trend ?? [];
-    if (trend.length < 2) return null;
-    const months = trend.map((item) => item.month.slice(5));
-    return {
-      tooltip: {
-        trigger: 'axis',
-        axisPointer: { type: 'cross' },
-        valueFormatter: (val) => formatMoney(Number(val)),
-      },
-      legend: { data: ['收入', '成本', '利润总额'], bottom: 0, textStyle: { fontSize: 11, color: '#64748b' } },
-      grid: { left: 44, right: 16, top: 16, bottom: 36 },
-      xAxis: { type: 'category', data: months, axisLine: { lineStyle: { color: '#e2e8f0' } }, axisLabel: { color: '#94a3b8', fontSize: 10 } },
-      yAxis: {
-        type: 'value',
-        axisLine: { show: false },
-        axisTick: { show: false },
-        splitLine: { lineStyle: { color: '#f1f5f9' } },
-        axisLabel: { color: '#94a3b8', fontSize: 10, formatter: (val: number) => `${Math.round(val / 10000)}万` },
-      },
-      series: [
-        { name: '收入', type: 'bar', data: trend.map((item) => item.revenue), barWidth: 14, itemStyle: { color: '#1a365d', borderRadius: [4, 4, 0, 0] } },
-        { name: '成本', type: 'bar', data: trend.map((item) => item.cost), barWidth: 14, itemStyle: { color: '#94a3b8', borderRadius: [4, 4, 0, 0] } },
-        {
-          name: '利润总额',
-          type: 'line',
-          data: trend.map((item) => Math.max(0, item.revenue - item.cost - item.expenses)),
-          smooth: true,
-          symbol: 'circle',
-          symbolSize: 7,
-          lineStyle: { color: '#3d6bb5', width: 2.5 },
-          itemStyle: { color: '#3d6bb5' },
-        },
-      ],
-    };
-  }, [report?.trend]);
 
   function startDemo() {
     setDemoRunning(true);
@@ -123,16 +81,13 @@ export default function DashboardPage() {
           <div className="max-w-2xl">
             <div className="inline-flex items-center gap-2 rounded-full bg-white/10 px-3 py-1.5 text-xs font-medium text-blue-100 ring-1 ring-white/20">
               <ShieldCheck className="size-3.5" />
-              AI辅助税务风险自检与整改平台
+              AI驱动的中小企业税务风险自检系统
             </div>
             <h1 className="mt-5 text-3xl leading-tight font-bold tracking-tight md:text-4xl">税智盾 TaxShield AI</h1>
-            <p className="mt-3 max-w-xl text-lg leading-8 text-white">
-              面向中小企业的AI辅助税务风险自检与整改平台
+            <p className="mt-3 max-w-xl text-base leading-7 text-blue-100">
+              让企业在风险发生前发现问题。
             </p>
-            <p className="mt-2 max-w-xl text-sm leading-6 text-blue-100">
-              基于企业财务、发票与申报数据，通过规则引擎自动识别税务风险，结合 AI 解释与政策溯源，输出可执行的整改方案，帮助企业在申报前完成自查自纠。
-            </p>
-            <p className="mt-2 text-xs leading-6 text-blue-200">规则引擎检测 · 本地政策关联 · AI 辅助解释与整改 · 历史趋势对比</p>
+            <p className="mt-2 text-xs leading-6 text-blue-200">规则引擎检测 · 本地政策关联 · AI 辅助解释与整改</p>
 
             <div className="mt-7 flex flex-wrap gap-3">
               <Button asChild className="gap-2 bg-white text-brand shadow-lg hover:bg-blue-50">
@@ -182,24 +137,6 @@ export default function DashboardPage() {
         </div>
       </section>
 
-      {/* ===== 核心能力展示 ===== */}
-      <section className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
-        {[
-          { icon: ShieldCheck, title: '智能风险检测', desc: '基于企业财务、发票与申报数据运行规则引擎，识别风险等级、数据证据与潜在影响。' },
-          { icon: BrainCircuit, title: 'Qwen AI税务助手', desc: '围绕已识别风险提供通俗解释、政策参考与整改建议，帮助企业快速理解问题。' },
-          { icon: ClipboardCheck, title: '整改闭环管理', desc: '通过整改方案与 Checklist 管理执行进度，复检后自动呈现风险改善结果。' },
-          { icon: History, title: '历史健康趋势', desc: '汇总历次健康指数与风险数量变化，直观查看企业税务健康趋势和整改成效。' },
-        ].map(({ icon: Icon, title, desc }) => (
-          <div key={title} className="group rounded-2xl border border-slate-200 bg-white p-5 shadow-sm transition hover:border-brand-200 hover:shadow-md">
-            <span className="flex size-10 items-center justify-center rounded-xl bg-brand-soft text-brand-2 transition group-hover:bg-brand group-hover:text-white">
-              <Icon className="size-5" />
-            </span>
-            <p className="mt-3.5 text-sm font-semibold text-slate-900">{title}</p>
-            <p className="mt-1.5 text-xs leading-5 text-slate-500">{desc}</p>
-          </div>
-        ))}
-      </section>
-
       {/* ===== 健康指数主卡片 ===== */}
       {report ? (
         <section className="grid gap-5 lg:grid-cols-[auto_1fr]">
@@ -209,25 +146,10 @@ export default function DashboardPage() {
               <span className="rounded-full bg-brand-soft px-2 py-0.5 text-[11px] font-medium text-brand-2">税务健康指数</span>
             </div>
             <HealthScoreDial score={report.healthIndex} tone={healthTone} size={212} />
-            <p className="w-full text-center text-[11px] leading-5 text-slate-400">
-              综合风险数量、风险等级及影响程度计算，<br className="sm:hidden" />不代表企业不存在风险。
-            </p>
             <div className="grid w-full grid-cols-3 gap-2 border-t border-slate-100 pt-4 text-center">
-              <div>
-                <p className="ts-tabular text-xl font-semibold text-status-risk">{highCount}</p>
-                <p className="mt-1 text-xs font-medium text-slate-600">高风险</p>
-                <p className="mt-0.5 text-[10px] leading-4 text-status-risk">需要优先处理</p>
-              </div>
-              <div>
-                <p className="ts-tabular text-xl font-semibold text-status-warn">{mediumCount}</p>
-                <p className="mt-1 text-xs font-medium text-slate-600">中风险</p>
-                <p className="mt-0.5 text-[10px] leading-4 text-status-warn">建议关注</p>
-              </div>
-              <div>
-                <p className="ts-tabular text-xl font-semibold text-status-ok">{lowCount}</p>
-                <p className="mt-1 text-xs font-medium text-slate-600">低风险</p>
-                <p className="mt-0.5 text-[10px] leading-4 text-status-ok">持续监控</p>
-              </div>
+              <div><p className="ts-tabular text-xl font-semibold text-status-risk">{highCount}</p><p className="mt-1 text-xs text-slate-500">高风险</p></div>
+              <div><p className="ts-tabular text-xl font-semibold text-status-warn">{mediumCount}</p><p className="mt-1 text-xs text-slate-500">中风险</p></div>
+              <div><p className="ts-tabular text-xl font-semibold text-status-ok">{lowCount}</p><p className="mt-1 text-xs text-slate-500">低风险</p></div>
             </div>
             <div className="w-full border-t border-slate-100 pt-4">
               <RiskBadge level={report.overallLevel} withDescription />
@@ -314,29 +236,6 @@ export default function DashboardPage() {
       )}
 
       <SectionCard title="AI 辅助工作台" icon={BrainCircuit} description="检测结论来自规则引擎；AI 只解释已有证据，不生成新的风险判断。">
-        {/* 流程连接：数据 → 规则检测 → AI解释 → 整改闭环（仅视觉，不改变业务逻辑） */}
-        <div className="mb-5 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-100 bg-slate-50/60 px-4 py-3">
-          {[
-            { label: '数据', sub: '企业填报/上传' },
-            { label: '规则检测', sub: 'Risk Engine V2' },
-            { label: 'AI 解释', sub: 'Qwen 在线生成' },
-            { label: '整改闭环', sub: '复检提升' },
-          ].map((step, idx, arr) => (
-            <div key={step.label} className="flex items-center gap-3">
-              <div className="flex items-center gap-2.5">
-                <span className="ts-tabular flex size-6 items-center justify-center rounded-full bg-brand text-[11px] font-semibold text-white">
-                  {idx + 1}
-                </span>
-                <div className="leading-tight">
-                  <p className="text-xs font-semibold text-slate-800">{step.label}</p>
-                  <p className="text-[10px] text-slate-400">{step.sub}</p>
-                </div>
-              </div>
-              {idx < arr.length - 1 && <ArrowRight className="size-3.5 shrink-0 text-slate-300" />}
-            </div>
-          ))}
-        </div>
-
         <div className="grid gap-3 md:grid-cols-3">
           {[
             { title: '风险解释', detail: report ? `已生成 ${report.risks.filter((risk) => report.aiExplanationSnapshot?.[risk.id]).length} / ${report.risks.length} 项解释` : '检测后按需生成', icon: BrainCircuit },
@@ -349,29 +248,6 @@ export default function DashboardPage() {
               <p className="mt-2 text-xs leading-5 text-slate-500">{detail}</p>
             </div>
           ))}
-        </div>
-
-        {/* AI 税务助手入口卡片 */}
-        <div className="mt-4 flex flex-col gap-4 rounded-xl border border-ai/15 bg-gradient-to-br from-ai-soft/60 to-white p-5 sm:flex-row sm:items-center sm:justify-between">
-          <div className="flex items-start gap-3">
-            <span className="ts-gradient-ai flex size-10 shrink-0 items-center justify-center rounded-xl text-white shadow-[0_4px_12px_-4px_rgba(26,54,93,0.4)]">
-              <BrainCircuit className="size-5" />
-            </span>
-            <div>
-              <p className="text-sm font-semibold text-slate-900">AI 税务助手</p>
-              <p className="mt-1 text-xs leading-5 text-slate-500">
-                基于当前企业风险报告，支持风险解释、整改咨询和材料准备问答
-              </p>
-            </div>
-          </div>
-          <Button
-            onClick={() => setAiOpen(true)}
-            disabled={!report}
-            className="shrink-0 gap-2 bg-brand hover:bg-brand-600 disabled:opacity-50"
-          >
-            <Sparkles className="size-4" />
-            立即咨询
-          </Button>
         </div>
       </SectionCard>
 
@@ -432,25 +308,21 @@ export default function DashboardPage() {
             </Button>
           </SectionCard>
 
-          <SectionCard title="经营收入趋势" icon={TrendingUp} description="基于当前报告的月度数据展示收入、成本与利润变化，不代表风险等级">
-            {trendChartOption ? (
-              <div className="h-[260px] w-full">
-                <ReactECharts
-                  option={trendChartOption}
-                  theme="ud"
-                  style={{ width: '100%', height: '260px' }}
-                  opts={{ renderer: 'canvas' }}
-                />
-              </div>
-            ) : (
-              <div className="flex h-[260px] flex-col items-center justify-center rounded-xl border border-dashed border-slate-300 bg-slate-50/60 px-6 text-center">
-                <TrendingUp className="mb-3 size-7 text-slate-300" />
-                <p className="text-sm font-medium text-slate-600">当前仅有年度数据</p>
-                <p className="mt-1.5 text-xs leading-5 text-slate-400">
-                  趋势分析将在多期检测后生成。建议持续使用本工具进行月度检测，系统将自动产出收入、成本与利润的趋势对比。
-                </p>
-              </div>
-            )}
+          <SectionCard title="经营收入趋势" icon={TrendingUp} description="按当前报告的月份数据展示收入，不代表风险等级">
+            <div className="flex h-40 items-end gap-3">
+              {report.trend.map((item) => (
+                <div key={item.month} className="group flex flex-1 flex-col items-center gap-2">
+                  <div className="relative flex w-full flex-1 items-end">
+                    <div
+                      className="w-full rounded-t-md bg-gradient-to-t from-brand to-brand-2/85 transition-opacity group-hover:opacity-80"
+                      style={{ height: `${Math.max(4, item.revenue / Math.max(1, ...report.trend.map((month) => month.revenue)) * 128)}px` }}
+                      title={`${item.month} 收入 ${formatMoney(item.revenue)}`}
+                    />
+                  </div>
+                  <span className="ts-tabular text-[10px] text-slate-400">{item.month.slice(5)}月</span>
+                </div>
+              ))}
+            </div>
             <p className="mt-4 text-xs leading-5 text-slate-500">收入与成本增幅差异已纳入趋势异常检测，偏离区间将触发对应规则。</p>
           </SectionCard>
         </section>
@@ -517,9 +389,6 @@ export default function DashboardPage() {
       <ComplianceNote>
         本页健康指数与风险结论均由规则引擎基于企业填报数据计算，AI 不参与风险定级；影响金额为测算值，不构成税务鉴证或申报结论，具体以主管税务机关为准。
       </ComplianceNote>
-
-      {/* ===== 税智盾 AI 助手（驾驶舱入口，受控于本页 aiOpen 状态） ===== */}
-      {report && <AIAssistantWidget report={report} open={aiOpen} onOpenChange={setAiOpen} />}
     </main>
   );
 }
