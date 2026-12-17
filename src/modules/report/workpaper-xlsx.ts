@@ -138,26 +138,123 @@ function textFormulaCell(formula: string, cachedText: string): CellObject {
 
 type CellInput = CellObject | string | number | null | undefined;
 
+interface SheetMergeRange {
+  s: { c: number; r: number };
+  e: { c: number; r: number };
+}
+
+interface SheetBuildOptions {
+  minWidths: number[];
+  maxWidths?: number[];
+  merges?: SheetMergeRange[];
+  defaultMinWidth?: number;
+  defaultMaxWidth?: number;
+}
+
+function calcLineDisplayWidth(line: string): number {
+  let width = 0;
+  for (const ch of line) {
+    const code = ch.codePointAt(0) ?? 0;
+    if (
+      (code >= 0x2e80 && code <= 0x9fff) ||
+      (code >= 0xf900 && code <= 0xfaff) ||
+      (code >= 0xfe30 && code <= 0xfe4f) ||
+      (code >= 0xff00 && code <= 0xffef) ||
+      (code >= 0x2014 && code <= 0x2026)
+    ) {
+      width += 2.2;
+    } else {
+      width += 1.1;
+    }
+  }
+  return width;
+}
+
+function formatCellForWidthEstimate(cell: CellObject): string {
+  if (cell.v === null || cell.v === undefined) return '';
+  if (cell.t === 'n' && typeof cell.v === 'number') {
+    if (cell.z === '0.00%') {
+      return `${(cell.v * 100).toFixed(2)}%`;
+    }
+    if (cell.z === '#,##0.00') {
+      return cell.v.toLocaleString('en-US', {
+        minimumFractionDigits: 2,
+        maximumFractionDigits: 2,
+      });
+    }
+    if (cell.z === '#,##0') {
+      return Math.round(cell.v).toLocaleString('en-US');
+    }
+  }
+  return String(cell.v);
+}
+
+function estimateCellDisplayWidth(cell: CellObject): number {
+  const text = formatCellForWidthEstimate(cell);
+  if (!text) return 0;
+  const lines = text.split(/\r?\n/);
+  let maxLineWidth = 0;
+  for (const line of lines) {
+    const lineWidth = calcLineDisplayWidth(line);
+    if (lineWidth > maxLineWidth) {
+      maxLineWidth = lineWidth;
+    }
+  }
+  return Math.ceil(maxLineWidth + 4);
+}
+
+function isInsideHorizontalMerge(r: number, c: number, merges: SheetMergeRange[]): boolean {
+  return merges.some(
+    (m) => m.e.c > m.s.c && r >= m.s.r && r <= m.e.r && c >= m.s.c && c <= m.e.c,
+  );
+}
+
 function buildSheetFromGrid(
   encodeCell: (cell: { c: number; r: number }) => string,
   encodeRange: (range: { s: { c: number; r: number }; e: { c: number; r: number } }) => string,
   rows: CellInput[][],
-  colWidths: number[],
+  options: SheetBuildOptions,
 ): WorkSheet {
   const ws: WorkSheet = {};
-  let maxCol = Math.max(0, colWidths.length - 1);
+  const merges = options.merges ?? [];
+  const defaultMin = options.defaultMinWidth ?? 14;
+  const defaultMax = options.defaultMaxWidth ?? 72;
+  let maxCol = Math.max(0, options.minWidths.length - 1);
+
+  for (const row of rows) {
+    if (row.length - 1 > maxCol) {
+      maxCol = row.length - 1;
+    }
+  }
+  for (const merge of merges) {
+    if (merge.e.c > maxCol) {
+      maxCol = merge.e.c;
+    }
+  }
+
+  const computedWidths: number[] = Array.from({ length: maxCol + 1 }, (_, cIdx) =>
+    Math.max(defaultMin, options.minWidths[cIdx] ?? defaultMin),
+  );
 
   rows.forEach((row, rIdx) => {
     row.forEach((item, cIdx) => {
       if (item === null || item === undefined) return;
-      if (cIdx > maxCol) maxCol = cIdx;
       const addr = encodeCell({ c: cIdx, r: rIdx });
-      if (typeof item === 'object' && 't' in item) {
-        ws[addr] = item;
-      } else if (typeof item === 'number') {
-        ws[addr] = moneyCell(item);
-      } else {
-        ws[addr] = textCell(String(item));
+      const cellObj: CellObject =
+        typeof item === 'object' && 't' in item
+          ? item
+          : typeof item === 'number'
+            ? moneyCell(item)
+            : textCell(String(item));
+      ws[addr] = cellObj;
+
+      if (!isInsideHorizontalMerge(rIdx, cIdx, merges)) {
+        const estimated = estimateCellDisplayWidth(cellObj);
+        const colMax = options.maxWidths?.[cIdx] ?? defaultMax;
+        const clamped = Math.min(colMax, estimated);
+        if (clamped > computedWidths[cIdx]) {
+          computedWidths[cIdx] = clamped;
+        }
       }
     });
   });
@@ -166,7 +263,10 @@ function buildSheetFromGrid(
     s: { c: 0, r: 0 },
     e: { c: maxCol, r: Math.max(0, rows.length - 1) },
   });
-  ws['!cols'] = colWidths.map((wch) => ({ wch }));
+  ws['!cols'] = computedWidths.map((wch) => ({ wch }));
+  if (merges.length > 0) {
+    ws['!merges'] = merges;
+  }
   return ws;
 }
 
@@ -254,7 +354,7 @@ function buildCoverAndSummaryRows(
   options: Required<Pick<AuditWorkpaperOptions, 'desensitize' | 'viewMode' | 'exportDate'>> &
     Pick<AuditWorkpaperOptions, 'preparedBy' | 'reviewedBy'>,
   clean: (text: string) => string,
-): CellInput[][] {
+): { rows: CellInput[][]; merges: SheetMergeRange[] } {
   const { profile, inputSnapshot } = report;
   const hasGovSubsidy = Boolean(profile.hasGovSubsidy || inputSnapshot.v2Benchmarks?.hasGovSubsidy);
   const masterWpCode = `WP-${report.reportId.slice(-8).toUpperCase()}`;
@@ -284,9 +384,9 @@ function buildCoverAndSummaryRows(
 
   const zoneText =
     cliffResult.zone === 'cliff'
-      ? '已突破 500 万元法定红线（须按一般纳税人适用税率计税）'
+      ? '已突破 500 万元法定红线（须按一般纳税人计税）'
       : cliffResult.zone === 'warning'
-        ? '处于 450 万–500 万元临界预警区（逼近强制转登记门槛）'
+        ? '处于 450 万–500 万元临界预警区（逼近转登记门槛）'
         : '处于 450 万元以下安全区（可适用小规模简易计税）';
 
   const rows: CellInput[][] = [
@@ -310,19 +410,19 @@ function buildCoverAndSummaryRows(
     ],
     [
       '高新技术企业资质',
-      profile.isHighTechEnterprise ? '是（准予亏损结转弥补年限延长至 10 年）' : '否（一般企业亏损结转年限 5 年）',
+      profile.isHighTechEnterprise ? '是（亏损结转弥补年限延长至 10 年）' : '否（一般企业亏损结转年限 5 年）',
       '财政专项资金情况',
       hasGovSubsidy
-        ? '涉及政府财政补贴/科研专项资金（触发《中华人民共和国审计法》第二十二条、第二十三条专项资金延伸监督边界提示）'
-        : '不涉及政府财政补贴或专项扶持资金（属于常规社会审计与企业税务合规自查范畴）',
+        ? '涉及财政专项资金（触发《中华人民共和国审计法》第22、23条提示）'
+        : '不涉及政府财政补贴或专项资金（属常规社会审计与自查范畴）',
       '审阅/自查所属期间',
       periodText,
     ],
     [
       '底稿导出模式',
       options.desensitize
-        ? '脱敏归档版（单位、交易对手与自然人已替换为确定性匿名代号）'
-        : '本地内部原名版（保留真实主体名称，仅供项目组内部底稿留存）',
+        ? '脱敏归档版（单位、交易对手与自然人已匿名替换）'
+        : '本地内部原名版（保留真实主体名称，仅供内部留存）',
       '账票税勾稽健康指数',
       `${report.healthIndex} / 100 分（${RISK_LEVEL_LABELS[report.overallLevel]}）`,
       '引擎与规则版本',
@@ -330,17 +430,17 @@ function buildCoverAndSummaryRows(
     ],
     [
       '编制人（签字）',
-      options.preparedBy ? clean(options.preparedBy) : '__________________（项目审计员/自查专员）',
+      options.preparedBy ? clean(options.preparedBy) : '______________（项目审计员/自查专员）',
       '编制日期',
       options.exportDate,
       '复核人（签字）',
-      options.reviewedBy ? clean(options.reviewedBy) : '__________________（项目经理/签字注册会计师）',
+      options.reviewedBy ? clean(options.reviewedBy) : '______________（项目经理/签字注册会计师）',
       '复核日期',
       '______年____月____日',
     ],
     [
       '保密与合法性声明',
-      '本工作底稿遵循《中华人民共和国注册会计师法》第十九条、《中国注册会计师职业道德守则》（保密原则）、《中华人民共和国数据安全法》第二十七条及《中华人民共和国个人信息保护法》在浏览器本地生成，未经任何云端服务器中转；所有风险初筛与勾稽结论均由本地确定性规则引擎计算，须经签字注册会计师复核后方可作为正式审计结论。',
+      '本底稿遵循《中华人民共和国注册会计师法》第十九条、《中国注册会计师职业道德守则》（保密原则）、《中华人民共和国数据安全法》第二十七条及《中华人民共和国个人信息保护法》在浏览器本地生成，零云端中转；初筛结论由本地规则引擎计算，须经签字注册会计师复核确认。',
     ],
     [],
     ['【二、2026《中华人民共和国增值税法》（2026-01-01 施行）500 万红线复核摘要（WP-VAT-02-CLIFF）】'],
@@ -376,6 +476,15 @@ function buildCoverAndSummaryRows(
       '中国现行四法依据（精确文号与条款）',
       '处置优先级与当前状态',
     ],
+  ];
+
+  const merges: SheetMergeRange[] = [
+    { s: { r: 0, c: 0 }, e: { r: 0, c: 7 } },
+    { s: { r: 1, c: 0 }, e: { r: 1, c: 7 } },
+    { s: { r: 3, c: 0 }, e: { r: 3, c: 7 } },
+    { s: { r: 8, c: 1 }, e: { r: 8, c: 7 } },
+    { s: { r: 10, c: 0 }, e: { r: 10, c: 7 } },
+    { s: { r: 14, c: 0 }, e: { r: 14, c: 7 } },
   ];
 
   const tableStartExcelRow = rows.length + 1;
@@ -453,7 +562,7 @@ function buildCoverAndSummaryRows(
       '—',
       moneyFormulaCell(`SUM(F${onlyRow}:F${onlyRow})`, 0),
       hasGovSubsidy
-        ? '注：本单位涉及财政科研专项资金，须同步按《中华人民共和国审计法》第二十二条、第二十三条保持专款专用独立核算备查。'
+        ? '注：涉及财政专项资金，须按《中华人民共和国审计法》第二十二条、第二十三条独立核算备查。'
         : '注：全部法定依据均取自本地中国现行四法知识库。',
       '已就绪',
     ]);
@@ -467,13 +576,13 @@ function buildCoverAndSummaryRows(
       '—',
       moneyFormulaCell(`SUM(F${tableStartExcelRow}:F${tableEndExcelRow})`, totalExposureYuan),
       hasGovSubsidy
-        ? '注：本单位涉及财政专项补贴资金，除社会审计底稿复核外，须按《中华人民共和国审计法》第二十二条、第二十三条做好专项资金独立建账与结题延伸审计备查。'
-        : '注：风险敞口合计仅供参考测算，不代表最终应补税额，具体以主管税务机关核定与签字注册会计师职业判断为准。',
+        ? '注：涉及财政专项补贴资金，须按《中华人民共和国审计法》第二十二条、第二十三条独立建账备查。'
+        : '注：风险敞口合计仅供参考测算，具体以税务机关核定与签字注册会计师职业判断为准。',
       `健康指数 ${report.healthIndex} 分`,
     ]);
   }
 
-  return rows;
+  return { rows, merges };
 }
 
 /* ============================================================================
@@ -484,7 +593,7 @@ function buildFourDimReconciliationRows(
   cashflowRecord: StoredCashflowAuditRecord | null | undefined,
   desensitize: boolean,
   clean: (text: string) => string,
-): CellInput[][] {
+): { rows: CellInput[][]; merges: SheetMergeRange[] } {
   const { inputSnapshot, profile } = report;
   const recon = cashflowRecord?.result.fourDimReconciliation;
 
@@ -528,7 +637,7 @@ function buildFourDimReconciliationRows(
   // Row 8 -> 流水总流入 (C8), Row 9..12 -> 4 类非经营剔除项 (C9:C12)
   // Row 13 -> 经营性资金流入净额 (=C8-SUM(C9:C12)), Row 14 -> 第三方平台参考回款 (C14)
   // Row 15 -> 合计与自动勾稽校验行 (SUM & IF)
-  return [
+  const rows: CellInput[][] = [
     ['税智盾 TaxShield AI · 账载收入、开票金额、纳税申报与资金流水四维勾稽表（底稿 B-1 / 索引 WP-CF-01）'],
     [
       `被审计单位：${clean(profile.name)}  |  法规与准则依据：《中国注册会计师审计准则第1313号——分析程序》（财会〔2010〕21号）、《互联网平台企业涉税信息报送规定》（国务院令第810号）、《中华人民共和国增值税法》（2026-01-01施行）`,
@@ -641,6 +750,16 @@ function buildFourDimReconciliationRows(
       '流税收入差异（D13/E13）与平台比对（D14/E14）：依据《互联网平台企业涉税信息报送规定》（国务院令第810号）及《中国注册会计师审计准则第1313号——分析程序》，当经营性资金流入或平台报送流水高于申报收入时，须执行销售截止测试、平台后台结算单核对及个人卡体外收款延伸排查。',
     ],
   ];
+
+  const merges: SheetMergeRange[] = [
+    { s: { r: 0, c: 0 }, e: { r: 0, c: 5 } },
+    { s: { r: 1, c: 0 }, e: { r: 1, c: 5 } },
+    { s: { r: 16, c: 0 }, e: { r: 16, c: 5 } },
+    { s: { r: 17, c: 1 }, e: { r: 17, c: 5 } },
+    { s: { r: 18, c: 1 }, e: { r: 18, c: 5 } },
+  ];
+
+  return { rows, merges };
 }
 
 /* ============================================================================
@@ -650,7 +769,7 @@ function buildFlaggedSamplesRows(
   report: TaxHealthReport,
   cashflowRecord: StoredCashflowAuditRecord | null | undefined,
   clean: (text: string) => string,
-): CellInput[][] {
+): { rows: CellInput[][]; merges: SheetMergeRange[] } {
   const ruleMetaMap = new Map(CASHFLOW_RULE_CATALOG.map((item) => [item.ruleId, item]));
   const findingLevelMap = new Map<string, RiskLevel>(
     (cashflowRecord?.result.findings ?? []).map((f) => [f.ruleId, f.level]),
@@ -681,6 +800,11 @@ function buildFlaggedSamplesRows(
     headerRow,
   ];
 
+  const merges: SheetMergeRange[] = [
+    { s: { r: 0, c: 0 }, e: { r: 0, c: 12 } },
+    { s: { r: 1, c: 0 }, e: { r: 1, c: 12 } },
+  ];
+
   const sortedSamples: CashflowFlaggedSample[] = [...(cashflowRecord?.result.flaggedSamples ?? [])].sort(
     (a, b) => {
       const levelA = findingLevelMap.get(a.ruleId) ?? 'medium';
@@ -703,8 +827,8 @@ function buildFlaggedSamplesRows(
       '—',
       '—',
       moneyCell(0),
-      '尚未导入银行/平台流水，建议补充 PBC 银行对账单及微信/支付宝/电商结算单后重新生成 C-1 抽凭表。',
-      '向被审计单位获取完整银行对账单及已开立银行结算账户清单',
+      '尚未导入银行/平台流水，建议补充 PBC 银行对账单及第三方结算单后重生成。',
+      '获取完整银行对账单及已开立银行结算账户清单',
       '',
       '',
       '',
@@ -719,13 +843,9 @@ function buildFlaggedSamplesRows(
       '总金额汇总',
       moneyFormulaCell('SUM(G5:G5)', 0),
       '待补充流水资料后执行初筛',
-      '',
-      '',
-      '',
-      '',
-      '',
     ]);
-    return rows;
+    merges.push({ s: { r: rows.length - 1, c: 7 }, e: { r: rows.length - 1, c: 12 } });
+    return { rows, merges };
   }
 
   if (sortedSamples.length === 0) {
@@ -740,7 +860,7 @@ function buildFlaggedSamplesRows(
       '—',
       '—',
       moneyCell(0),
-      `本期资金流水初筛 4 项规则均未见异常，无需追加异常抽凭样本（已本地核验 ${summary.transactionCount} 笔流水，正常经营回款、员工工资社保、差旅报销及政府专项补贴均已合规排除）。`,
+      `本期资金流水初筛 4 项规则均未见异常，无需追加异常抽凭样本（已核验 ${summary.transactionCount} 笔流水）。`,
       '执行常规银行存款余额调节表复核及银行询证函程序即可归档',
       '',
       '',
@@ -755,14 +875,10 @@ function buildFlaggedSamplesRows(
       '—',
       '总金额汇总',
       moneyFormulaCell('SUM(G5:G5)', 0),
-      `已扫描 ${summary.transactionCount} 笔流水，0 笔异常`,
-      '',
-      '',
-      '',
-      '',
-      '',
+      `已扫描 ${summary.transactionCount} 笔流水，正常经营回款、员工工资社保、差旅报销及政府专项补贴均已合规排除，0 笔异常`,
     ]);
-    return rows;
+    merges.push({ s: { r: rows.length - 1, c: 7 }, e: { r: rows.length - 1, c: 12 } });
+    return { rows, merges };
   }
 
   const firstSampleExcelRow = 5;
@@ -804,14 +920,10 @@ function buildFlaggedSamplesRows(
     cashflowRecord.isSampleTruncated
       ? `注：当前本地持久化缓存保留前 ${cashflowRecord.persistedSampleCap} 条高优样本；重新选入原流水表可导出全量样本。`
       : '注：请重点核查记账凭证附件完整性、对手方商业实质与期末截止性（CSA 1131 / CSA 1141）。',
-    '',
-    '',
-    '',
-    '',
-    '',
   ]);
+  merges.push({ s: { r: rows.length - 1, c: 7 }, e: { r: rows.length - 1, c: 12 } });
 
-  return rows;
+  return { rows, merges };
 }
 
 /* ============================================================================
@@ -825,7 +937,7 @@ function buildPbcAndFollowupRows(
   uploads: UploadPreview[],
   desensitize: boolean,
   clean: (text: string) => string,
-): CellInput[][] {
+): { rows: CellInput[][]; merges: SheetMergeRange[] } {
   const { profile, inputSnapshot, dataInsufficiencies } = report;
   const hasGovSubsidy = Boolean(profile.hasGovSubsidy || inputSnapshot.v2Benchmarks?.hasGovSubsidy);
 
@@ -934,6 +1046,8 @@ function buildPbcAndFollowupRows(
     ],
   ];
 
+  const section2RowIdx = 5 + pbcRows.length + 1;
+
   const rows: CellInput[][] = [
     ['税智盾 TaxShield AI · PBC 审计资料清单与所企合规整改跟进表（底稿 D-1）'],
     [
@@ -964,6 +1078,13 @@ function buildPbcAndFollowupRows(
       '整改完成日期',
       '复核人确认',
     ],
+  ];
+
+  const merges: SheetMergeRange[] = [
+    { s: { r: 0, c: 0 }, e: { r: 0, c: 7 } },
+    { s: { r: 1, c: 0 }, e: { r: 1, c: 7 } },
+    { s: { r: 3, c: 0 }, e: { r: 3, c: 7 } },
+    { s: { r: section2RowIdx, c: 0 }, e: { r: section2RowIdx, c: 7 } },
   ];
 
   let itemSeq = 0;
@@ -1047,7 +1168,7 @@ function buildPbcAndFollowupRows(
     ]);
   }
 
-  return rows;
+  return { rows, merges };
 }
 
 /**
@@ -1070,58 +1191,63 @@ export async function buildAuditWorkpaperBuffer(
   const encodeRange = XLSX.utils.encode_range;
 
   // Sheet 1: A-1 风险汇总与底稿封面
-  const sheetA1 = buildSheetFromGrid(
-    encodeCell,
-    encodeRange,
-    buildCoverAndSummaryRows(
-      input.report,
-      input.cashflowRecord,
-      {
-        desensitize,
-        viewMode,
-        exportDate,
-        preparedBy: options.preparedBy,
-        reviewedBy: options.reviewedBy,
-      },
-      clean,
-    ),
-    [14, 22, 36, 22, 16, 24, 50, 28],
+  const sheetA1Data = buildCoverAndSummaryRows(
+    input.report,
+    input.cashflowRecord,
+    {
+      desensitize,
+      viewMode,
+      exportDate,
+      preparedBy: options.preparedBy,
+      reviewedBy: options.reviewedBy,
+    },
+    clean,
   );
+  const sheetA1 = buildSheetFromGrid(encodeCell, encodeRange, sheetA1Data.rows, {
+    minWidths: [22, 28, 36, 26, 22, 26, 52, 32],
+    merges: sheetA1Data.merges,
+    defaultMaxWidth: 72,
+  });
   XLSX.utils.book_append_sheet(wb, sheetA1, WORKPAPER_SHEET_NAMES[0]);
 
   // Sheet 2: B-1 账票税流水勾稽表
-  const sheetB1 = buildSheetFromGrid(
-    encodeCell,
-    encodeRange,
-    buildFourDimReconciliationRows(input.report, input.cashflowRecord, desensitize, clean),
-    [10, 38, 22, 22, 18, 54],
+  const sheetB1Data = buildFourDimReconciliationRows(
+    input.report,
+    input.cashflowRecord,
+    desensitize,
+    clean,
   );
+  const sheetB1 = buildSheetFromGrid(encodeCell, encodeRange, sheetB1Data.rows, {
+    minWidths: [14, 40, 22, 24, 20, 56],
+    merges: sheetB1Data.merges,
+    defaultMaxWidth: 72,
+  });
   XLSX.utils.book_append_sheet(wb, sheetB1, WORKPAPER_SHEET_NAMES[1]);
 
   // Sheet 3: C-1 异常流水与抽凭测试表
-  const sheetC1 = buildSheetFromGrid(
-    encodeCell,
-    encodeRange,
-    buildFlaggedSamplesRows(input.report, input.cashflowRecord, clean),
-    [12, 14, 28, 14, 26, 14, 18, 34, 42, 18, 24, 20, 32],
-  );
+  const sheetC1Data = buildFlaggedSamplesRows(input.report, input.cashflowRecord, clean);
+  const sheetC1 = buildSheetFromGrid(encodeCell, encodeRange, sheetC1Data.rows, {
+    minWidths: [14, 16, 30, 16, 26, 16, 20, 36, 44, 20, 26, 24, 34],
+    merges: sheetC1Data.merges,
+    defaultMaxWidth: 72,
+  });
   XLSX.utils.book_append_sheet(wb, sheetC1, WORKPAPER_SHEET_NAMES[2]);
 
   // Sheet 4: D-1 PBC清单与整改跟进表
-  const sheetD1 = buildSheetFromGrid(
-    encodeCell,
-    encodeRange,
-    buildPbcAndFollowupRows(
-      input.report,
-      input.cashflowRecord,
-      input.plans ?? [],
-      input.checklists ?? [],
-      input.uploads ?? [],
-      desensitize,
-      clean,
-    ),
-    [12, 22, 34, 48, 28, 18, 18, 18],
+  const sheetD1Data = buildPbcAndFollowupRows(
+    input.report,
+    input.cashflowRecord,
+    input.plans ?? [],
+    input.checklists ?? [],
+    input.uploads ?? [],
+    desensitize,
+    clean,
   );
+  const sheetD1 = buildSheetFromGrid(encodeCell, encodeRange, sheetD1Data.rows, {
+    minWidths: [14, 24, 36, 46, 34, 20, 20, 20],
+    merges: sheetD1Data.merges,
+    defaultMaxWidth: 72,
+  });
   XLSX.utils.book_append_sheet(wb, sheetD1, WORKPAPER_SHEET_NAMES[3]);
 
   const rawOut = XLSX.write(wb, { bookType: 'xlsx', type: 'array' }) as ArrayBuffer | Uint8Array;
