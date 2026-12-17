@@ -7,6 +7,7 @@ export {
   isDesensitizeEnabled,
   setDesensitizeEnabled,
   setDesensitizerContext,
+  registerDesensitizerEntities,
   desensitizeText,
   desensitizeValue,
   getDesensitizationMappings,

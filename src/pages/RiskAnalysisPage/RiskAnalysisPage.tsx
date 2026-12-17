@@ -19,12 +19,13 @@ import {
   StatusDot,
 } from '@/components/TaxShieldPrimitives';
 import AISourceBadge from '@/components/AISourceBadge';
+import CashflowAuditSection from '@/components/CashflowAuditSection';
 import PrcLawBasisList from '@/components/PrcLawBasisList';
 import VatCliffSimulator from '@/components/VatCliffSimulator';
 import { explainRisk } from '@/modules/ai';
 import { buildProfileDesensitizerContext } from '@/modules/domain/demo-data';
 import type { AIExplanation, RiskRecord } from '@/modules/domain/types';
-import { loadReport, saveAIExplanation } from '@/lib/taxshield-store';
+import { loadCashflowAudit, loadReport, saveAIExplanation } from '@/lib/taxshield-store';
 import {
   getOutboundAIPayload,
   prepareRiskAIPayload,
@@ -105,6 +106,11 @@ function ExplanationCard({ explanation }: { explanation: AIExplanation }) {
 
 export default function RiskAnalysisPage() {
   const report = loadReport();
+  const rawCashflowRecord = loadCashflowAudit();
+  const cashflowRecord =
+    report && rawCashflowRecord && rawCashflowRecord.profileId === report.profile.id
+      ? rawCashflowRecord
+      : null;
   const { viewMode, terms, desensitizeEnabled, setDesensitizeEnabled } = useWorkbench();
   const [explanations, setExplanations] = useState<Record<string, AIExplanation>>(() => report?.aiExplanationSnapshot ?? {});
   const [loadingRiskId, setLoadingRiskId] = useState<string | null>(null);
@@ -227,6 +233,9 @@ export default function RiskAnalysisPage() {
 
       {/* ===== 快捷复核面板：2026《增值税法》500 万红线动态试算器（默认折叠，不拥挤） ===== */}
       <VatCliffSimulator collapsible defaultCollapsed />
+
+      {/* ===== M4 银行/平台流水异常初筛与实质性抽凭清单（B-1 & C-1） ===== */}
+      <CashflowAuditSection record={cashflowRecord} activeEnterpriseName={report.profile.name} />
 
       {/* ===== 数据不足提示 ===== */}
       {(report.dataInsufficiencies?.length ?? 0) > 0 && (

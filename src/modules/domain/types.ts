@@ -201,6 +201,202 @@ export interface AssessmentHistoryItem {
   remediationStatus?: Record<string, RemediationStatus>;
 }
 
+/* ============================================================================
+ * M4a 银行/平台流水解析与异常初筛（金额一律为整数“分”，零浮点）
+ * 结构直接对应 M5 Excel 底稿：B-1《四维收入勾稽表》、C-1《资金流水异常抽凭清单》
+ * ========================================================================== */
+
+export type CashflowDirection = 'inflow' | 'outflow';
+export type CashflowChannel = 'bank' | 'wechat' | 'alipay' | 'platform' | 'unknown';
+export type CashflowCounterpartyKind = 'enterprise' | 'person' | 'government' | 'internal' | 'unknown';
+export type CashflowAmountMode = 'debit-credit' | 'signed' | 'amount-with-direction';
+export type CashflowFieldKey =
+  | 'date'
+  | 'counterpartyName'
+  | 'counterpartyAccount'
+  | 'inflow'
+  | 'outflow'
+  | 'direction'
+  | 'signedAmount'
+  | 'summary'
+  | 'purpose'
+  | 'channel';
+
+export type CashflowRuleId =
+  | 'CF_FOUR_DIM_GAP'
+  | 'CF_PRIVATE_MIXING'
+  | 'CF_SHAREHOLDER_LOAN'
+  | 'CF_ROUND_TRIP_LARGE_INT';
+
+export type CashflowWorkingPaperCode = 'WP-CF-01' | 'WP-CF-02' | 'WP-CF-03' | 'WP-CF-04';
+
+/** 标准化后的单笔流水（仅本地内存流转，严禁外发云端 AI） */
+export interface CashflowTransaction {
+  /** 确定性流水编号，如 CF-TX-0001 */
+  id: string;
+  /** 原始表格中的行号（含表头前说明行，1 起算），便于回溯抽凭 */
+  rowIndex: number;
+  /** 交易日期 YYYY-MM-DD */
+  date: string;
+  counterpartyName: string;
+  counterpartyAccount?: string;
+  direction: CashflowDirection;
+  /** 交易金额（正整数“分”） */
+  amountCents: number;
+  /** 摘要 + 用途/附言合并文本 */
+  summary: string;
+  channel: CashflowChannel;
+  counterpartyKind: CashflowCounterpartyKind;
+}
+
+export interface CashflowParseResult {
+  fileName: string;
+  sheetName: string;
+  /** 识别到的表头所在行号（1 起算） */
+  headerRowIndex: number;
+  headers: string[];
+  headerMapping: Partial<Record<CashflowFieldKey, string>>;
+  amountMode: CashflowAmountMode;
+  transactions: CashflowTransaction[];
+  skippedRowCount: number;
+  warnings: string[];
+  totalInflowCents: number;
+  totalOutflowCents: number;
+  periodStart?: string;
+  periodEnd?: string;
+}
+
+/** B-1 四维收入勾稽表单行 */
+export interface FourDimReconciliationLine {
+  lineNo: number;
+  dimension: string;
+  /** 金额（分）；数据未提供时为 null */
+  amountCents: number | null;
+  /** 与纳税申报销售额的差额（分） */
+  diffVsDeclaredCents: number | null;
+  /** 差异率（整数基点，100 bps = 1%） */
+  diffRatioBps: number | null;
+  note: string;
+}
+
+/** B-1《账载收入 / 开票金额 / 申报销售额 / 银行及平台流水》四维勾稽 */
+export interface FourDimReconciliation {
+  sheetCode: 'B-1';
+  workingPaperCode: 'WP-CF-01';
+  grossInflowCents: number;
+  excludedInternalTransferCents: number;
+  excludedLoanAndFinancingCents: number;
+  excludedRefundCents: number;
+  excludedGovSubsidyCents: number;
+  operatingInflowCents: number;
+  /** 其中经平台/第三方支付渠道的经营性回款（分） */
+  platformInflowCents: number;
+  declaredRevenueCents: number;
+  accountingRevenueCents: number | null;
+  invoicedRevenueCents: number | null;
+  /** 国务院令第 810 号口径平台按季报送流水（分） */
+  platformReportedRevenueCents: number | null;
+  /** 经营性流入 - 申报销售额（分） */
+  gapCents: number;
+  /** 差异率（bps）；申报销售额为 0 时为 null */
+  gapRatioBps: number | null;
+  /** 平台回款/报送流水高于申报销售额的差额（分，未超出为 0） */
+  platformGapCents: number;
+  triggered: boolean;
+  lines: FourDimReconciliationLine[];
+}
+
+export interface CashflowPolicyRef {
+  id: string;
+  lawName: string;
+  documentNumber: string;
+  articleRef: string;
+}
+
+export interface CashflowFindingMetric {
+  label: string;
+  value: string;
+}
+
+/** 初筛规则命中结论（C-1 表头汇总） */
+export interface CashflowFinding {
+  ruleId: CashflowRuleId;
+  workingPaperCode: CashflowWorkingPaperCode;
+  title: string;
+  level: RiskLevel;
+  description: string;
+  /** 涉及金额（分） */
+  amountCents: number;
+  transactionCount: number;
+  /** 潜在税款敞口（分，如 20% 视同分红个税） */
+  estimatedTaxExposureCents?: number;
+  metrics: CashflowFindingMetric[];
+  sampleIds: string[];
+  policyRefs: CashflowPolicyRef[];
+  /** 供前端直接挂载 PrcLawBasisList 展示四法徽章、文号与适用边界 */
+  policyReferences: PolicyDocument[];
+  auditProcedures: string[];
+  enterpriseAdvice: string[];
+}
+
+/** C-1 资金流水异常抽凭清单明细行 */
+export interface CashflowFlaggedSample {
+  sheetCode: 'C-1';
+  sampleNo: number;
+  /** 如 C1-001 */
+  sampleId: string;
+  ruleId: CashflowRuleId;
+  workingPaperCode: CashflowWorkingPaperCode;
+  transactionId: string;
+  rowIndex: number;
+  date: string;
+  counterpartyName: string;
+  counterpartyKind: CashflowCounterpartyKind;
+  direction: CashflowDirection;
+  amountCents: number;
+  summary: string;
+  channel: CashflowChannel;
+  reason: string;
+  suggestedProcedure: string;
+  pairedTransactionId?: string;
+}
+
+export interface CashflowAuditSummary {
+  transactionCount: number;
+  periodStart?: string;
+  periodEnd?: string;
+  totalInflowCents: number;
+  totalOutflowCents: number;
+  operatingInflowCents: number;
+  findingCount: number;
+  highFindingCount: number;
+  flaggedSampleCount: number;
+  overallLevel: RiskLevel;
+  /** 全部规则潜在税款敞口合计（分） */
+  totalTaxExposureCents: number;
+}
+
+export interface CashflowAuditResult {
+  engineVersion: string;
+  summary: CashflowAuditSummary;
+  fourDimReconciliation: FourDimReconciliation;
+  findings: CashflowFinding[];
+  flaggedSamples: CashflowFlaggedSample[];
+}
+
+export interface StoredCashflowAuditRecord {
+  profileId: string;
+  enterpriseName: string;
+  dataSource: DataSource;
+  fileName?: string;
+  analyzedAt: string;
+  headerMapping?: Partial<Record<CashflowFieldKey, string>>;
+  result: CashflowAuditResult;
+  /** 普通模式持久化最多保留前 30 条高风险抽凭样本元数据，绝不存储原始流水全集 */
+  persistedSampleCap: number;
+  isSampleTruncated: boolean;
+}
+
 export interface ReportDiff {
   previousReportId: string;
   currentReportId: string;

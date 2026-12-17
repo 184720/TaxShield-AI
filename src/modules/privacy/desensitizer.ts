@@ -49,6 +49,11 @@ export const FORBIDDEN_RAW_DETAIL_KEYS = new Set([
   'lineItems',
   'voucherItems',
   'bankStatements',
+  // M4a：银行/微信/支付宝/电商平台原始流水行，永不外发云端 AI
+  'cashflowRows',
+  'cashflowTransactions',
+  'bankTransactions',
+  'rawTransactions',
   'originalFile',
   'rawSheet',
   'inputSnapshot',
@@ -201,6 +206,17 @@ export class DesensitizerEngine {
     return this.getOrAssign('person', clean);
   }
 
+  /**
+   * 注册银行账号/支付账号（任意长度 ≥ 6 位，如对公账号、微信/支付宝收款账号），注册后在文本中按字面量替换为银行账号代号。
+   */
+  public registerBankAccount(account: string): string {
+    const clean = account.trim();
+    if (clean.length < 6) return clean;
+    const compact = clean.replace(/[\s-]/g, '');
+    const normalized = /^\d+$/.test(compact) ? compact : clean;
+    return this.getOrAssign('bankAccount', clean, normalized);
+  }
+
   public applyContext(context?: DesensitizerContext): void {
     if (!context) return;
     if (context.auditedEnterpriseName?.trim()) {
@@ -222,7 +238,13 @@ export class DesensitizerEngine {
 
     // 1. 先按长度降序替换已显式注册的被审计单位、交易对手与自然人
     const registeredLiterals = Array.from(this.entries.values())
-      .filter((entry) => entry.category === 'enterprise' || entry.category === 'counterparty' || entry.category === 'person')
+      .filter(
+        (entry) =>
+          entry.category === 'enterprise' ||
+          entry.category === 'counterparty' ||
+          entry.category === 'person' ||
+          entry.category === 'bankAccount',
+      )
       .sort((a, b) => b.original.length - a.original.length);
 
     for (const entry of registeredLiterals) {
@@ -479,6 +501,25 @@ export function desensitizeText(text: string, context?: DesensitizerContext): st
 
 export function desensitizeValue<T>(input: T, context?: DesensitizerContext): T {
   return defaultEngine.desensitizeValue(input, context ?? activeContextState);
+}
+
+/**
+ * 向默认会话脱敏引擎批量注册流水解析出的交易对手、自然人姓名与银行/支付账号。
+ */
+export function registerDesensitizerEntities(entities: {
+  counterparties?: string[];
+  personNames?: string[];
+  bankAccounts?: string[];
+}): void {
+  for (const cp of entities.counterparties ?? []) {
+    if (cp?.trim()) defaultEngine.registerCounterparty(cp);
+  }
+  for (const person of entities.personNames ?? []) {
+    if (person?.trim()) defaultEngine.registerPerson(person);
+  }
+  for (const account of entities.bankAccounts ?? []) {
+    if (account?.trim()) defaultEngine.registerBankAccount(account);
+  }
 }
 
 export function getDesensitizationMappings(): DesensitizationEntry[] {

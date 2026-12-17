@@ -1,14 +1,17 @@
 import { scopedStorage } from '@lark-apaas/client-toolkit-lite';
 import { WUHAN_ZHICHUANG_PROFILE } from '@/modules/domain/demo-data';
-import type { AIExplanation, AssessmentHistoryItem, EnterpriseProfile, RemediationStatus, TaxHealthReport, UploadPreview } from '@/modules/domain/types';
+import type { AIExplanation, AssessmentHistoryItem, EnterpriseProfile, RemediationStatus, StoredCashflowAuditRecord, TaxHealthReport, UploadPreview } from '@/modules/domain/types';
 import type { ChecklistItem, RectificationPlan } from '@/modules/rectification';
 
-const KEYS = { profile: 'taxshield_v2_profile', report: 'taxshield_v2_report', history: 'taxshield_v2_history', uploads: 'taxshield_v2_uploads', rectificationPlans: 'taxshield_v2_rectification_plans', checklists: 'taxshield_v2_checklists' };
+const KEYS = { profile: 'taxshield_v2_profile', report: 'taxshield_v2_report', history: 'taxshield_v2_history', uploads: 'taxshield_v2_uploads', rectificationPlans: 'taxshield_v2_rectification_plans', checklists: 'taxshield_v2_checklists', cashflowAudit: 'taxshield_v2_cashflow_audit' };
 const REPORTS_KEY = 'taxshield_v2_reports';
 const ALL_CLIENT_KEYS = [...Object.values(KEYS), REPORTS_KEY];
+export const MAX_PERSISTED_CASHFLOW_SAMPLES = 30;
 
 let incognitoModeState = false;
 const inMemoryStore = new Map<string, string>();
+/** 当前浏览器会话内存态：保留完整抽凭样本供实时审阅，持久化层仅存截断后前 30 条样本且绝不存原始流水全集 */
+let sessionCashflowAuditMemory: StoredCashflowAuditRecord | null = null;
 
 export function isIncognitoMode(): boolean {
   return incognitoModeState;
@@ -16,9 +19,15 @@ export function isIncognitoMode(): boolean {
 
 export function setIncognitoMode(enabled: boolean): void {
   incognitoModeState = Boolean(enabled);
+  sessionCashflowAuditMemory = null;
   if (!incognitoModeState) {
     inMemoryStore.clear();
   }
+}
+
+/** 仅清空当前页面内存态缓存（用于模拟浏览器刷新后从持久化层恢复截断样本） */
+export function resetSessionCashflowMemory(): void {
+  sessionCashflowAuditMemory = null;
 }
 
 function load<T>(key: string, fallback: T): T {
@@ -50,6 +59,7 @@ function save(key: string, value: unknown) {
 
 export function clearAllClientStorage(): void {
   inMemoryStore.clear();
+  sessionCashflowAuditMemory = null;
   for (const key of ALL_CLIENT_KEYS) {
     try {
       const adapter = scopedStorage as {
@@ -205,4 +215,66 @@ export function saveAIExplanation(explanation: AIExplanation) {
     ...report,
     aiExplanationSnapshot: { ...report.aiExplanationSnapshot, [explanation.riskId]: explanation },
   });
+}
+
+/**
+ * 保存银行/平台流水异常初筛结果：
+ * - 当前会话内存态保留完整 CashflowAuditResult（不含原始流水行）；
+ * - 普通模式写入 localStorage 时强制截断 flaggedSamples 至最多前 30 条，防止 5MB 配额溢出；
+ * - 无痕审阅模式（incognitoMode）下零 localStorage 写入。
+ */
+export function saveCashflowAudit(
+  input: Omit<StoredCashflowAuditRecord, 'persistedSampleCap' | 'isSampleTruncated'>,
+): StoredCashflowAuditRecord {
+  const fullClone = structuredClone(input);
+  const totalSamples = fullClone.result.flaggedSamples.length;
+  const isTruncated = totalSamples > MAX_PERSISTED_CASHFLOW_SAMPLES;
+
+  const fullRecord: StoredCashflowAuditRecord = {
+    ...fullClone,
+    persistedSampleCap: MAX_PERSISTED_CASHFLOW_SAMPLES,
+    isSampleTruncated: false,
+  };
+  sessionCashflowAuditMemory = fullRecord;
+
+  const persistedRecord: StoredCashflowAuditRecord = {
+    ...fullClone,
+    result: {
+      ...fullClone.result,
+      flaggedSamples: fullClone.result.flaggedSamples.slice(0, MAX_PERSISTED_CASHFLOW_SAMPLES),
+    },
+    persistedSampleCap: MAX_PERSISTED_CASHFLOW_SAMPLES,
+    isSampleTruncated: isTruncated,
+  };
+  save(KEYS.cashflowAudit, persistedRecord);
+
+  return fullRecord;
+}
+
+export function loadCashflowAudit(): StoredCashflowAuditRecord | null {
+  if (sessionCashflowAuditMemory) {
+    return structuredClone(sessionCashflowAuditMemory);
+  }
+  return load<StoredCashflowAuditRecord | null>(KEYS.cashflowAudit, null);
+}
+
+export function clearCashflowAudit(): void {
+  sessionCashflowAuditMemory = null;
+  if (incognitoModeState) {
+    inMemoryStore.delete(KEYS.cashflowAudit);
+    return;
+  }
+  try {
+    const adapter = scopedStorage as {
+      setItem: (k: string, v: string) => void;
+      removeItem?: (k: string) => void;
+    };
+    if (typeof adapter.removeItem === 'function') {
+      adapter.removeItem(KEYS.cashflowAudit);
+    } else {
+      adapter.setItem(KEYS.cashflowAudit, '');
+    }
+  } catch {
+    /* ignore */
+  }
 }

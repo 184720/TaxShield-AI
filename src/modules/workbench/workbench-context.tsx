@@ -1,5 +1,11 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from 'react';
-import { clearAllClientStorage, isIncognitoMode, loadProfile, setIncognitoMode as setStoreIncognitoMode } from '@/lib/taxshield-store';
+import {
+  clearAllClientStorage,
+  clearCashflowAudit,
+  isIncognitoMode,
+  loadProfile,
+  setIncognitoMode as setStoreIncognitoMode,
+} from '@/lib/taxshield-store';
 import { clearExplanationCache } from '@/modules/ai/ai-service';
 import { clearRemediationCache } from '@/modules/ai/remediation-service';
 import { buildProfileDesensitizerContext, type DemoCaseId } from '@/modules/domain/demo-data';
@@ -24,6 +30,8 @@ export interface WorkbenchContextValue {
   dataRevision: number;
   lastClearedAt: string | null;
   clearClientData: () => void;
+  resetCashflowData: () => void;
+  notifyDataChanged: () => void;
   loadDemoCase: (caseId: DemoCaseId) => TaxHealthReport;
 }
 
@@ -72,6 +80,15 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
     setDataRevision((rev) => rev + 1);
   }, []);
 
+  const resetCashflowData = useCallback(() => {
+    clearCashflowAudit();
+    setDataRevision((rev) => rev + 1);
+  }, []);
+
+  const notifyDataChanged = useCallback(() => {
+    setDataRevision((rev) => rev + 1);
+  }, []);
+
   const loadDemoCase = useCallback((caseId: DemoCaseId) => {
     const { report } = activateDemoCase(caseId);
     setDataRevision((rev) => rev + 1);
@@ -90,6 +107,8 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
       dataRevision,
       lastClearedAt,
       clearClientData,
+      resetCashflowData,
+      notifyDataChanged,
       loadDemoCase,
     }),
     [
@@ -102,6 +121,8 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
       dataRevision,
       lastClearedAt,
       clearClientData,
+      resetCashflowData,
+      notifyDataChanged,
       loadDemoCase,
     ],
   );

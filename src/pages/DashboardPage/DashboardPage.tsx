@@ -3,15 +3,18 @@ import {
   ArrowRight,
   BrainCircuit,
   Building2,
+  CheckCircle2,
   ClipboardCheck,
   FileText,
   FileUp,
   History,
   PlayCircle,
   Scale,
+  ShieldAlert,
   ShieldCheck,
   Sparkles,
   TrendingUp,
+  WalletCards,
 } from 'lucide-react';
 import { Link, useNavigate } from 'react-router-dom';
 import { Button } from '@/components/ui/button';
@@ -30,9 +33,10 @@ import {
 } from '@/components/TaxShieldPrimitives';
 import DemoCaseSwitcherBar from '@/components/DemoCaseSwitcherBar';
 import VatCliffSimulator from '@/components/VatCliffSimulator';
-import { loadHistory, loadProfile, loadReport } from '@/lib/taxshield-store';
+import { loadCashflowAudit, loadHistory, loadProfile, loadReport } from '@/lib/taxshield-store';
 import { PRC_LAW_CATEGORY_META } from '@/modules/policy/prc-laws';
 import type { PrcLawCategory, RiskRecord } from '@/modules/domain/types';
+import { formatCentsToWanString } from '@/modules/risk-engine';
 import { getWorkingPaperMeta } from '@/modules/workbench/terminology';
 import { useWorkbench } from '@/modules/workbench/workbench-context';
 
@@ -60,6 +64,12 @@ export default function DashboardPage() {
     void dataRevision;
     return loadHistory();
   }, [dataRevision]);
+  const cashflowRecord = useMemo(() => {
+    void dataRevision;
+    const stored = loadCashflowAudit();
+    const activeId = report?.profile.id ?? profile.id;
+    return stored && stored.profileId === activeId ? stored : null;
+  }, [dataRevision, report?.profile.id, profile.id]);
   const [demoRunning, setDemoRunning] = useState(false);
 
   const highCount = report?.risks.filter((risk) => risk.level === 'high').length ?? 0;
@@ -152,6 +162,72 @@ export default function DashboardPage() {
 
       {/* ===== 黄金交互区：2026《增值税法》500 万红线“税负断崖”动态试算器 ===== */}
       <VatCliffSimulator />
+
+      {/* ===== M4 精简资金流水初筛摘要条（随案例切换与 dataRevision 实时刷新） ===== */}
+      <section
+        aria-label="资金流水初筛摘要"
+        className="flex flex-col gap-3 rounded-2xl border border-slate-200/90 bg-white px-4 py-3.5 shadow-[0_1px_2px_rgba(15,23,42,0.04),0_10px_28px_-14px_rgba(15,23,42,0.14)] md:flex-row md:items-center md:justify-between md:px-5"
+      >
+        <div className="flex flex-wrap items-center gap-2.5">
+          <span className="inline-flex items-center gap-1.5 rounded-lg bg-brand-soft px-2.5 py-1 text-xs font-semibold text-brand">
+            <WalletCards className="size-3.5 text-brand-2" />
+            {viewMode === 'firm' ? '资金流水实质性初筛（B-1 / C-1）' : '银行与平台流水合规初筛'}
+          </span>
+
+          {cashflowRecord ? (
+            <div className="ts-tabular flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-slate-600">
+              <span>
+                已扫描流水 <strong className="text-slate-900">{cashflowRecord.result.summary.transactionCount} 笔</strong>
+                （经营性流入 {formatCentsToWanString(cashflowRecord.result.summary.operatingInflowCents)} 万元）
+              </span>
+              <span className="text-slate-300">|</span>
+              {cashflowRecord.result.summary.findingCount > 0 ? (
+                <span className="inline-flex items-center gap-1 rounded-full border border-status-risk-line bg-status-risk-soft px-2.5 py-0.5 font-semibold text-status-risk">
+                  <ShieldAlert className="size-3" />
+                  命中异常规则 {cashflowRecord.result.summary.findingCount} / 4 项
+                </span>
+              ) : (
+                <span className="inline-flex items-center gap-1 rounded-full border border-status-ok-line bg-status-ok-soft px-2.5 py-0.5 font-semibold text-status-ok">
+                  <CheckCircle2 className="size-3" />
+                  4 项规则全部无异常（零误报）
+                </span>
+              )}
+              <span className="text-slate-300">|</span>
+              <span>
+                待抽凭样本{' '}
+                <strong className="text-slate-900">{cashflowRecord.result.summary.flaggedSampleCount} 笔</strong>
+              </span>
+              {cashflowRecord.result.summary.totalTaxExposureCents > 0 && (
+                <span className="font-semibold text-status-risk">
+                  · 潜在个税敞口 {formatCentsToWanString(cashflowRecord.result.summary.totalTaxExposureCents)} 万元
+                </span>
+              )}
+            </div>
+          ) : (
+            <span className="text-xs text-slate-500">
+              尚未载入银行/平台流水：点击上方任一 2026 典型案例可秒级体验流水初筛，或上传对账单在浏览器本地扫描。
+            </span>
+          )}
+        </div>
+
+        <div className="flex shrink-0 items-center gap-2">
+          {cashflowRecord ? (
+            <Button asChild size="sm" variant="outline" className="h-8 gap-1.5 border-brand-200 text-xs font-semibold text-brand hover:bg-brand-soft">
+              <Link to="/risk-analysis">
+                {viewMode === 'firm' ? '审阅抽凭清单与四维勾稽' : '查看流水自查明细'}
+                <ArrowRight className="size-3.5" />
+              </Link>
+            </Button>
+          ) : (
+            <Button asChild size="sm" variant="outline" className="h-8 gap-1.5 border-slate-200 text-xs text-slate-700 hover:text-brand">
+              <Link to="/upload">
+                <FileUp className="size-3.5" />
+                本地扫描流水
+              </Link>
+            </Button>
+          )}
+        </div>
+      </section>
 
       {/* ===== 健康指数主卡片 ===== */}
       {report ? (
