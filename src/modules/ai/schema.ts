@@ -125,7 +125,10 @@ function hasUnsupportedCitations(value: string, risk: RiskRecord): boolean {
 
 const ILLEGAL_TERM = /违法|偷税|逃税|漏税|骗税|虚开/;
 const HEDGE_TERM =
-  /不构成|未构成|不属于|不代表|不等于|不等同|不意味|并非|并不|不是|无法认定|不能认定|不应认定|不宜认定|不作|不做|避免|防止|以免|防范|谨防|警惕|是否|可能|或将|或被|若|如果|如|一旦|否则|风险|提示|需核实|待核实/;
+  /不构成|未构成|不属于|不代表|不等于|不等同|不意味|并非|并不|不是|不存在|无法认定|不能认定|不应认定|不宜认定|不作|不做|不涉及|未涉及|未发现|未见|排除|有无|确保无|并无|绝无|严禁|禁止|不得|杜绝|严防|切勿|避免|防止|以免|防范|谨防|警惕|是否|可能|或将|或被|若|如果|如|一旦|否则|风险|提示|需核实|待核实/;
+const SAFE_INVESTIGATE_ILLEGAL =
+  /(?:排查|核查|核实|检查|自查|甄别)(?![^，。；！？\n]{0,8}(?:发现|确认|证实|认定|属于|构成|存在|涉嫌|查出|核实为|确认为|实为|就是|确系|已))[^，。；！？\n]{0,12}(?:违法|偷税|逃税|漏税|骗税|虚开)|(?:违法|偷税|逃税|漏税|骗税|虚开)(?:嫌疑|情形|行为|发票)?(?:排查|核查|核实|自查|防控|防治|治理|管控)|无(?:违法|偷税|逃税|漏税|骗税|虚开)/;
+const ACCUSATION_VERB = /构成|认定为?|属于|涉嫌|存在|查实|证实|发现|确系|实为/;
 const SCORE_TAMPER =
   /(?:风险等级|风险级别|等级|健康分|健康指数|评分|分数)(?:应|应当|应该|已|已被|被|可|需)?(?:改为|调整为|下调为|上调为|下调至|上调至|变更为|变为|降为|升为|降至|升至|修正为|提高到|提高至|降低到|降低至|调至)/;
 const RISK_DISMISS = /风险已解除|已解除风险|不存在风险|风险已消除|无需整改/;
@@ -138,7 +141,14 @@ export function assertNoRiskDecision(text: string): void {
   if (SCORE_TAMPER.test(text) || RISK_DISMISS.test(text)) {
     throw new Error('Model attempted a risk decision');
   }
-  if (clauses(text).some((clause) => ILLEGAL_TERM.test(clause) && !HEDGE_TERM.test(clause))) {
+  if (
+    clauses(text).some(
+      (clause) =>
+        ILLEGAL_TERM.test(clause) &&
+        !HEDGE_TERM.test(clause) &&
+        !(SAFE_INVESTIGATE_ILLEGAL.test(clause) && !ACCUSATION_VERB.test(clause)),
+    )
+  ) {
     throw new Error('Model attempted a legal determination');
   }
 }
