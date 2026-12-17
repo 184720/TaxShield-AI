@@ -10,6 +10,7 @@ import {
   FileCheck2,
   FileCode2,
   FileDown,
+  FileSpreadsheet,
   FolderCheck,
   Hash,
   Loader2,
@@ -18,6 +19,7 @@ import {
   Sparkles,
 } from 'lucide-react';
 import { Link } from 'react-router-dom';
+import { toast } from 'sonner';
 import { Button } from '@/components/ui/button';
 import { Switch } from '@/components/ui/switch';
 import DesensitizedPayloadModal from '@/components/DesensitizedPayloadModal';
@@ -40,8 +42,18 @@ import { generateRemediationPlan, getOnlineBrandName } from '@/modules/ai';
 import { buildProfileDesensitizerContext } from '@/modules/domain/demo-data';
 import type { RiskRecord, TaxHealthReport } from '@/modules/domain/types';
 import type { ChecklistItem, RectificationPlan } from '@/modules/rectification';
-import { loadChecklists, loadRectificationPlans, loadReport, loadReportById, saveRectificationPlan, toggleChecklistItem } from '@/lib/taxshield-store';
+import {
+  loadCashflowAudit,
+  loadChecklists,
+  loadRectificationPlans,
+  loadReport,
+  loadReportById,
+  loadUploads,
+  saveRectificationPlan,
+  toggleChecklistItem,
+} from '@/lib/taxshield-store';
 import { compareReports, formatHealthScoreDelta, formatSignedMoneyDelta } from '@/modules/report/report-diff';
+import { downloadAuditWorkpaperXlsx } from '@/modules/report/workpaper-xlsx';
 import { usePdfExport } from '@/hooks/use-pdf-export';
 import TaxHealthReportDocument from '@/pages/ReportPage/components/TaxHealthReportDocument';
 import {
@@ -205,13 +217,23 @@ function RectificationCard({ plan, checklist, onToggle }: { plan: RectificationP
 }
 
 export default function ReportPage() {
-  const { viewMode, terms, desensitizeEnabled, setDesensitizeEnabled } = useWorkbench();
+  const { viewMode, terms, desensitizeEnabled, setDesensitizeEnabled, dataRevision } = useWorkbench();
   const [report, setReport] = useState<TaxHealthReport | null>(() => loadReport());
   const [plans, setPlans] = useState<RectificationPlan[]>(() => report ? loadRectificationPlans(report.reportId) : []);
   const [checklists, setChecklists] = useState<ChecklistItem[]>(() => report ? loadChecklists(report.reportId) : []);
   const [generatingRiskId, setGeneratingRiskId] = useState<string | null>(null);
   const [payloadModalOpen, setPayloadModalOpen] = useState(false);
   const [inspectedRecord, setInspectedRecord] = useState<OutboundAIPayloadRecord | null>(null);
+  // M5 Excel 审计底稿脱敏导出选项（默认关闭，方便事务所本地保存真实底稿；勾选后替换为匿名代号）
+  const [desensitizeXlsxExport, setDesensitizeXlsxExport] = useState(false);
+  const [isExportingXlsx, setIsExportingXlsx] = useState(false);
+
+  useEffect(() => {
+    const currentReport = loadReport();
+    setReport(currentReport);
+    setPlans(currentReport ? loadRectificationPlans(currentReport.reportId) : []);
+    setChecklists(currentReport ? loadChecklists(currentReport.reportId) : []);
+  }, [dataRevision]);
 
   useEffect(() => {
     if (report?.profile) {
@@ -294,6 +316,39 @@ export default function ReportPage() {
     }
   }
 
+  async function handleExportWorkpaperXlsx() {
+    if (!report) return;
+    setExportError(null);
+    setIsExportingXlsx(true);
+    try {
+      const storedCashflow = loadCashflowAudit();
+      const matchedCashflow =
+        storedCashflow && storedCashflow.profileId === report.profile.id ? storedCashflow : null;
+      const { fileName } = await downloadAuditWorkpaperXlsx(
+        {
+          report,
+          cashflowRecord: matchedCashflow,
+          plans,
+          checklists,
+          uploads: loadUploads(),
+        },
+        {
+          desensitize: desensitizeXlsxExport,
+          viewMode,
+        },
+      );
+      toast.success(
+        `已导出 4-Sheet 标准底稿「${fileName}」（${
+          desensitizeXlsxExport ? '脱敏归档版' : '本地内部原名版'
+        } · 纯本地生成，未经过服务器）`,
+      );
+    } catch (error) {
+      setExportError(error instanceof Error ? error.message : 'Excel 底稿生成失败，请稍后重试。');
+    } finally {
+      setIsExportingXlsx(false);
+    }
+  }
+
   if (!report) {
     return (
       <main className="mx-auto w-full max-w-5xl px-4 py-10">
@@ -335,10 +390,45 @@ export default function ReportPage() {
         title={terms.report.pageTitle}
         description={`${report.profile.name} · 本报告由确定性规则引擎自动判定结论，AI 在本地脱敏后提供解释、政策溯源与核查/整改建议。`}
         action={
-          <Button onClick={handleExportPdf} disabled={isGenerating} className="gap-2 bg-brand shadow-md hover:bg-brand-600">
-            {isGenerating ? <Loader2 className="size-4 animate-spin" /> : <FileDown className="size-4" />}
-            {isGenerating ? '正在生成…' : viewMode === 'firm' ? '导出审计底稿 PDF' : '导出 PDF 报告'}
-          </Button>
+          <div className="flex flex-col items-stretch gap-2 sm:items-end">
+            <div className="flex flex-wrap items-center gap-2.5">
+              <Button
+                type="button"
+                onClick={handleExportWorkpaperXlsx}
+                disabled={isExportingXlsx}
+                className="gap-2 bg-emerald-700 text-white shadow-md hover:bg-emerald-800"
+              >
+                {isExportingXlsx ? (
+                  <Loader2 className="size-4 animate-spin" />
+                ) : (
+                  <FileSpreadsheet className="size-4" />
+                )}
+                {isExportingXlsx
+                  ? '正在生成底稿…'
+                  : viewMode === 'firm'
+                    ? '一键导出 Excel 审计底稿（.xlsx）'
+                    : '导出所企对接 PBC 与底稿包（.xlsx）'}
+              </Button>
+              <Button
+                onClick={handleExportPdf}
+                disabled={isGenerating}
+                variant="outline"
+                className="gap-2 border-brand-200 bg-white text-brand shadow-sm hover:bg-brand-soft"
+              >
+                {isGenerating ? <Loader2 className="size-4 animate-spin" /> : <FileDown className="size-4" />}
+                {isGenerating ? '正在生成…' : viewMode === 'firm' ? '导出审计底稿 PDF' : '导出 PDF 报告'}
+              </Button>
+            </div>
+            <label className="inline-flex cursor-pointer items-center gap-2 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs text-slate-600 shadow-2xs transition-colors hover:border-brand-200">
+              <input
+                type="checkbox"
+                checked={desensitizeXlsxExport}
+                onChange={(e) => setDesensitizeXlsxExport(e.target.checked)}
+                className="ts-focus-ring size-3.5 rounded accent-[#1a365d]"
+              />
+              <span>脱敏导出（替换为匿名代号，适合外部演示/脱敏归档）</span>
+            </label>
+          </div>
         }
       />
       {exportError && (

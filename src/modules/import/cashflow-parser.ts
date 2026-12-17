@@ -1,4 +1,3 @@
-import { read, utils } from 'xlsx';
 import type {
   CashflowAmountMode,
   CashflowChannel,
@@ -485,10 +484,11 @@ export function parseCashflowMatrix(matrix: unknown[][], options: CashflowParseO
 /**
  * 解析 Excel 二进制（ArrayBuffer）或 CSV 文本。CSV 以纯文本模式读取，避免长账号被科学计数法截断、日期被时区偏移。
  */
-export function parseCashflowWorkbookData(
+export async function parseCashflowWorkbookData(
   data: ArrayBuffer | Uint8Array | string,
   options: CashflowParseOptions = {},
-): CashflowParseResult {
+): Promise<CashflowParseResult> {
+  const { read, utils } = await import('xlsx');
   const isText = typeof data === 'string';
   const workbook = isText
     ? read((data as string).replace(/^\uFEFF/, ''), { type: 'string', raw: true })

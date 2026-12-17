@@ -77,7 +77,7 @@ try {
   XLSX.utils.book_append_sheet(wb, ws, '企业对账单');
   const xlsxBuf = XLSX.write(wb, { type: 'buffer', bookType: 'xlsx' });
 
-  const parsedDual = parseCashflowWorkbookData(xlsxBuf, { fileName: '企业网银对账单.xlsx' });
+  const parsedDual = await parseCashflowWorkbookData(xlsxBuf, { fileName: '企业网银对账单.xlsx' });
   assert.equal(parsedDual.amountMode, 'debit-credit');
   assert.equal(parsedDual.headerRowIndex, 4, '应自动跳过前 3 行网银表头说明行并定位第 4 行表头');
   assert.equal(parsedDual.transactions.length, 2, '空行与本页合计行必须被自动剔除');
@@ -93,7 +93,7 @@ try {
     '2026-03-06,李四,"-8,600.20",转账到个人支付宝,支付宝',
     '2026-03-07,某商业银行,"(1,200.00)",账户服务支出,企业网银',
   ].join('\n');
-  const parsedSigned = parseCashflowWorkbookData(validSignedCsv, { fileName: '平台流水.csv' });
+  const parsedSigned = await parseCashflowWorkbookData(validSignedCsv, { fileName: '平台流水.csv' });
   assert.equal(parsedSigned.amountMode, 'signed');
   assert.equal(parsedSigned.transactions.length, 3);
   assert.equal(parsedSigned.totalInflowCents, 5_230_080);

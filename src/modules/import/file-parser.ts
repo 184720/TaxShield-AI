@@ -1,4 +1,3 @@
-import { read, utils } from 'xlsx';
 import type { UploadPreview } from '@/modules/domain/types';
 import type { ParsedUpload, UploadKind } from './types';
 
@@ -117,6 +116,7 @@ export function applyFieldMapping(preview: UploadPreview, field: string, headerV
 }
 
 export async function parseSpreadsheet(file: File, kind: UploadKind): Promise<ParsedUpload> {
+  const { read, utils } = await import('xlsx');
   const data = await file.arrayBuffer();
   const workbook = read(data, { type: 'array' });
   const sheetName = workbook.SheetNames[0] ?? 'Sheet1';

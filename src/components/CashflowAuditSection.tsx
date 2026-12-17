@@ -3,24 +3,34 @@ import {
   ArrowDownLeft,
   ArrowUpRight,
   CheckCircle2,
+  Download,
   EyeOff,
   FileSpreadsheet,
   Filter,
+  Loader2,
   Scale,
   ShieldAlert,
   ShieldCheck,
   UploadCloud,
 } from 'lucide-react';
 import { Link } from 'react-router-dom';
+import { toast } from 'sonner';
 import PrcLawBasisList from '@/components/PrcLawBasisList';
 import { RiskBadge } from '@/components/TaxShieldPrimitives';
 import { Button } from '@/components/ui/button';
+import {
+  loadChecklists,
+  loadRectificationPlans,
+  loadReport,
+  loadUploads,
+} from '@/lib/taxshield-store';
 import { cn } from '@/lib/utils';
 import type {
   CashflowChannel,
   CashflowRuleId,
   StoredCashflowAuditRecord,
 } from '@/modules/domain/types';
+import { downloadAuditWorkpaperXlsx } from '@/modules/report/workpaper-xlsx';
 import {
   CASHFLOW_RULE_CATALOG,
   formatCentsToWanString,
@@ -54,6 +64,41 @@ export default function CashflowAuditSection({
 }: CashflowAuditSectionProps) {
   const { viewMode, incognitoMode } = useWorkbench();
   const [selectedRuleFilter, setSelectedRuleFilter] = useState<'ALL' | CashflowRuleId>('ALL');
+  const [desensitizeExport, setDesensitizeExport] = useState(false);
+  const [exportingXlsx, setExportingXlsx] = useState(false);
+
+  async function handleQuickExportWorkpaper() {
+    const activeReport = loadReport();
+    if (!activeReport) {
+      toast.error('请先载入案例或完成台账检测后再导出底稿');
+      return;
+    }
+    setExportingXlsx(true);
+    try {
+      const { fileName } = await downloadAuditWorkpaperXlsx(
+        {
+          report: activeReport,
+          cashflowRecord: record,
+          plans: loadRectificationPlans(activeReport.reportId),
+          checklists: loadChecklists(activeReport.reportId),
+          uploads: loadUploads(),
+        },
+        {
+          desensitize: desensitizeExport,
+          viewMode,
+        },
+      );
+      toast.success(
+        `已下载 4-Sheet 完整底稿「${fileName}」（${
+          desensitizeExport ? '脱敏归档版' : '本地内部原名版'
+        } · 纯本地生成，未经过服务器）`,
+      );
+    } catch {
+      toast.error('Excel 底稿导出失败，请稍后重试');
+    } finally {
+      setExportingXlsx(false);
+    }
+  }
 
   const sectionTitle =
     viewMode === 'firm'
@@ -452,37 +497,65 @@ export default function CashflowAuditSection({
               </p>
             </div>
 
-            {/* 规则筛选按钮组 */}
-            <div role="group" aria-label="按流水初筛规则筛选样本" className="flex flex-wrap items-center gap-1.5">
-              <Filter className="mr-1 size-3.5 text-slate-400" />
-              {[
-                { key: 'ALL' as const, label: `全部 (${record.result.flaggedSamples.length})` },
-                ...CASHFLOW_RULE_CATALOG.map((cat) => {
-                  const count = record.result.flaggedSamples.filter((s) => s.ruleId === cat.ruleId).length;
-                  return {
-                    key: cat.ruleId,
-                    label: `${cat.workingPaperCode} (${count})`,
-                  };
-                }),
-              ].map((tab) => {
-                const active = selectedRuleFilter === tab.key;
-                return (
-                  <button
-                    key={tab.key}
-                    type="button"
-                    aria-pressed={active}
-                    onClick={() => setSelectedRuleFilter(tab.key)}
-                    className={cn(
-                      'ts-focus-ring ts-tabular rounded-full border px-2.5 py-1 text-[11px] font-semibold transition-colors',
-                      active
-                        ? 'border-brand bg-brand text-white'
-                        : 'border-slate-200 bg-slate-50 text-slate-600 hover:border-brand-200 hover:text-brand',
-                    )}
-                  >
-                    {tab.label}
-                  </button>
-                );
-              })}
+            {/* 右上角：脱敏导出开关 + 快捷导出 C-1 抽凭底稿按钮 + 规则筛选按钮组 */}
+            <div className="flex flex-col items-start gap-2 sm:items-end">
+              <div className="flex flex-wrap items-center gap-2">
+                <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1 text-[11px] text-slate-600 transition-colors hover:border-brand-200">
+                  <input
+                    type="checkbox"
+                    checked={desensitizeExport}
+                    onChange={(e) => setDesensitizeExport(e.target.checked)}
+                    className="ts-focus-ring size-3.5 rounded accent-[#1a365d]"
+                  />
+                  <span>脱敏导出（替换为匿名代号）</span>
+                </label>
+                <Button
+                  type="button"
+                  size="sm"
+                  onClick={handleQuickExportWorkpaper}
+                  disabled={exportingXlsx}
+                  className="h-7 gap-1.5 bg-emerald-700 px-3 text-xs font-semibold text-white hover:bg-emerald-800"
+                >
+                  {exportingXlsx ? (
+                    <Loader2 className="size-3.5 animate-spin" />
+                  ) : (
+                    <Download className="size-3.5" />
+                  )}
+                  {exportingXlsx ? '生成中…' : '导出 C-1 抽凭底稿（.xlsx）'}
+                </Button>
+              </div>
+
+              <div role="group" aria-label="按流水初筛规则筛选样本" className="flex flex-wrap items-center gap-1.5">
+                <Filter className="mr-1 size-3.5 text-slate-400" />
+                {[
+                  { key: 'ALL' as const, label: `全部 (${record.result.flaggedSamples.length})` },
+                  ...CASHFLOW_RULE_CATALOG.map((cat) => {
+                    const count = record.result.flaggedSamples.filter((s) => s.ruleId === cat.ruleId).length;
+                    return {
+                      key: cat.ruleId,
+                      label: `${cat.workingPaperCode} (${count})`,
+                    };
+                  }),
+                ].map((tab) => {
+                  const active = selectedRuleFilter === tab.key;
+                  return (
+                    <button
+                      key={tab.key}
+                      type="button"
+                      aria-pressed={active}
+                      onClick={() => setSelectedRuleFilter(tab.key)}
+                      className={cn(
+                        'ts-focus-ring ts-tabular rounded-full border px-2.5 py-1 text-[11px] font-semibold transition-colors',
+                        active
+                          ? 'border-brand bg-brand text-white'
+                          : 'border-slate-200 bg-slate-50 text-slate-600 hover:border-brand-200 hover:text-brand',
+                      )}
+                    >
+                      {tab.label}
+                    </button>
+                  );
+                })}
+              </div>
             </div>
           </div>
 
