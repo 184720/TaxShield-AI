@@ -4,9 +4,81 @@ import type { AIExplanation, AssessmentHistoryItem, EnterpriseProfile, Remediati
 import type { ChecklistItem, RectificationPlan } from '@/modules/rectification';
 
 const KEYS = { profile: 'taxshield_v2_profile', report: 'taxshield_v2_report', history: 'taxshield_v2_history', uploads: 'taxshield_v2_uploads', rectificationPlans: 'taxshield_v2_rectification_plans', checklists: 'taxshield_v2_checklists' };
+const REPORTS_KEY = 'taxshield_v2_reports';
+const ALL_CLIENT_KEYS = [...Object.values(KEYS), REPORTS_KEY];
 
-function load<T>(key: string, fallback: T): T { try { const raw = scopedStorage.getItem(key); return raw ? JSON.parse(raw) as T : fallback; } catch { return fallback; } }
-function save(key: string, value: unknown) { try { scopedStorage.setItem(key, JSON.stringify(value)); } catch { /* storage is optional in demo */ } }
+let incognitoModeState = false;
+const inMemoryStore = new Map<string, string>();
+
+export function isIncognitoMode(): boolean {
+  return incognitoModeState;
+}
+
+export function setIncognitoMode(enabled: boolean): void {
+  incognitoModeState = Boolean(enabled);
+  if (!incognitoModeState) {
+    inMemoryStore.clear();
+  }
+}
+
+function load<T>(key: string, fallback: T): T {
+  try {
+    if (incognitoModeState) {
+      const memRaw = inMemoryStore.get(key);
+      return memRaw ? (JSON.parse(memRaw) as T) : fallback;
+    }
+    const raw = scopedStorage.getItem(key);
+    return raw ? (JSON.parse(raw) as T) : fallback;
+  } catch {
+    return fallback;
+  }
+}
+
+function save(key: string, value: unknown) {
+  try {
+    const serialized = JSON.stringify(value);
+    if (incognitoModeState) {
+      // 无痕审阅模式：严禁向 localStorage / scopedStorage 写入任何客户数据，仅驻留当前浏览器内存
+      inMemoryStore.set(key, serialized);
+      return;
+    }
+    scopedStorage.setItem(key, serialized);
+  } catch {
+    /* storage is optional in demo */
+  }
+}
+
+export function clearAllClientStorage(): void {
+  inMemoryStore.clear();
+  for (const key of ALL_CLIENT_KEYS) {
+    try {
+      const adapter = scopedStorage as {
+        getItem: (k: string) => string | null;
+        setItem: (k: string, v: string) => void;
+        removeItem?: (k: string) => void;
+      };
+      if (typeof adapter.removeItem === 'function') {
+        adapter.removeItem(key);
+      } else {
+        adapter.setItem(key, '');
+      }
+    } catch {
+      /* ignore */
+    }
+    try {
+      if (typeof window !== 'undefined' && window.localStorage) {
+        window.localStorage.removeItem(key);
+        for (const lsKey of Object.keys(window.localStorage)) {
+          if (lsKey.includes(key)) {
+            window.localStorage.removeItem(lsKey);
+          }
+        }
+      }
+    } catch {
+      /* ignore */
+    }
+  }
+}
 
 export const loadProfile = () => load<EnterpriseProfile>(KEYS.profile, WUHAN_ZHICHUANG_PROFILE);
 export const saveProfile = (profile: EnterpriseProfile) => save(KEYS.profile, profile);
@@ -18,7 +90,6 @@ export function loadReport(): TaxHealthReport | null {
   const report = load<TaxHealthReport | null>(KEYS.report, null);
   return report ? normalizeReport(report) : null;
 }
-const REPORTS_KEY = 'taxshield_v2_reports';
 const MAX_STORED_REPORTS = 12;
 const MAX_UPLOAD_PREVIEW_ROWS = 5;
 export function loadReports(): TaxHealthReport[] {

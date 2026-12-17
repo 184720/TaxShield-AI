@@ -6,11 +6,14 @@ import { Label } from '@/components/ui/label';
 import { Switch } from '@/components/ui/switch';
 import { PageTitle, SectionCard } from '@/components/TaxShieldPrimitives';
 import { loadProfile, saveProfile } from '@/lib/taxshield-store';
+import { setDesensitizerContext } from '@/modules/privacy';
+import { useWorkbench } from '@/modules/workbench/workbench-context';
 import type { EnterpriseProfile, Industry, TaxpayerType } from '@/modules/domain/types';
 
 const INDUSTRY_LABEL: Record<Industry, string> = { software: '软件信息服务', trade: '商贸业', manufacturing: '制造业', catering: '餐饮业' };
 
 export default function ProfilePage() {
+  const { viewMode, incognitoMode } = useWorkbench();
   const [profile, setProfile] = useState(loadProfile);
   const [saved, setSaved] = useState(false);
   const update = (key: keyof EnterpriseProfile, value: string | number | boolean | string[] | undefined) => {
@@ -21,10 +24,26 @@ export default function ProfilePage() {
   return (
     <main className="mx-auto w-full max-w-5xl space-y-7 px-4 py-8 md:px-6 md:py-10">
       <PageTitle
-        eyebrow="Enterprise Profile"
-        title="企业画像"
-        description="企业画像用于行业基准、税种、优惠资格及风险模型的个性化计算。"
-        action={<Button className="gap-2 bg-brand hover:bg-brand/90" onClick={() => { saveProfile(profile); setSaved(true); }}><Save className="size-4" />保存企业画像</Button>}
+        eyebrow={viewMode === 'firm' ? 'Audited Entity Profile' : 'Enterprise Profile'}
+        title={viewMode === 'firm' ? '被审计单位档案' : '企业画像'}
+        description={
+          viewMode === 'firm'
+            ? '维护被审计单位行业、纳税人资格与高新认定信息，驱动分析性复核基准与本地自动脱敏代号映射。'
+            : '企业画像用于行业基准、税种、优惠资格及风险模型的个性化计算。'
+        }
+        action={
+          <Button
+            className="gap-2 bg-brand hover:bg-brand/90"
+            onClick={() => {
+              saveProfile(profile);
+              setDesensitizerContext({ auditedEnterpriseName: profile.name });
+              setSaved(true);
+            }}
+          >
+            <Save className="size-4" />
+            {viewMode === 'firm' ? '保存被审计单位档案' : '保存企业画像'}
+          </Button>
+        }
       />
 
       <section className="grid gap-5 md:grid-cols-2">
@@ -82,7 +101,13 @@ export default function ProfilePage() {
         </SectionCard>
       </section>
 
-      {saved && <p className="text-sm text-emerald-600">已保存到本地 Demo 数据库，将用于下一次风险检测。</p>}
+      {saved && (
+        <p className="text-sm text-emerald-600">
+          {incognitoMode
+            ? '已保存至当前浏览器无痕内存（未写入 localStorage），将用于本次审阅检测。'
+            : '已保存到本地存储，将用于下一次风险检测。'}
+        </p>
+      )}
     </main>
   );
 }

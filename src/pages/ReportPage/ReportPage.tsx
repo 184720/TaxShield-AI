@@ -1,5 +1,6 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
+  AlertTriangle,
   BrainCircuit,
   Building2,
   CalendarClock,
@@ -7,6 +8,7 @@ import {
   ClipboardCheck,
   Database,
   FileCheck2,
+  FileCode2,
   FileDown,
   FolderCheck,
   Hash,
@@ -17,6 +19,8 @@ import {
 } from 'lucide-react';
 import { Link } from 'react-router-dom';
 import { Button } from '@/components/ui/button';
+import { Switch } from '@/components/ui/switch';
+import DesensitizedPayloadModal from '@/components/DesensitizedPayloadModal';
 import {
   AIAttribution,
   ComplianceNote,
@@ -38,6 +42,14 @@ import { loadChecklists, loadRectificationPlans, loadReport, loadReportById, sav
 import { compareReports, formatHealthScoreDelta, formatSignedMoneyDelta } from '@/modules/report/report-diff';
 import { usePdfExport } from '@/hooks/use-pdf-export';
 import TaxHealthReportDocument from '@/pages/ReportPage/components/TaxHealthReportDocument';
+import {
+  getOutboundAIPayload,
+  prepareRiskAIPayload,
+  setDesensitizerContext,
+  type OutboundAIPayloadRecord,
+} from '@/modules/privacy';
+import { getWorkingPaperMeta } from '@/modules/workbench/terminology';
+import { useWorkbench } from '@/modules/workbench/workbench-context';
 
 function policyStatusLabel(status: 'current' | 'review-required' | 'superseded') {
   return status === 'current' ? '现行有效' : status === 'superseded' ? '已失效' : '适用性待复核';
@@ -195,10 +207,44 @@ function RectificationCard({ plan, checklist, onToggle }: { plan: RectificationP
 }
 
 export default function ReportPage() {
+  const { viewMode, terms, desensitizeEnabled, setDesensitizeEnabled } = useWorkbench();
   const [report, setReport] = useState<TaxHealthReport | null>(() => loadReport());
   const [plans, setPlans] = useState<RectificationPlan[]>(() => report ? loadRectificationPlans(report.reportId) : []);
   const [checklists, setChecklists] = useState<ChecklistItem[]>(() => report ? loadChecklists(report.reportId) : []);
   const [generatingRiskId, setGeneratingRiskId] = useState<string | null>(null);
+  const [payloadModalOpen, setPayloadModalOpen] = useState(false);
+  const [inspectedRecord, setInspectedRecord] = useState<OutboundAIPayloadRecord | null>(null);
+
+  useEffect(() => {
+    if (report?.profile?.name) {
+      setDesensitizerContext({ auditedEnterpriseName: report.profile.name });
+    }
+  }, [report?.profile?.name]);
+
+  function openRemediationPayloadInspector(risk: RiskRecord) {
+    if (!report) return;
+    setDesensitizerContext({ auditedEnterpriseName: report.profile.name });
+    const sent = getOutboundAIPayload(`remediation:${report.reportId}:${risk.id}`);
+    if (sent && sent.desensitized === desensitizeEnabled) {
+      setInspectedRecord(sent);
+    } else {
+      const preview = prepareRiskAIPayload('remediation', report.reportId, risk, {
+        desensitize: desensitizeEnabled,
+        context: { auditedEnterpriseName: report.profile.name },
+      });
+      setInspectedRecord({
+        key: `remediation:${report.reportId}:${risk.id}`,
+        task: 'remediation',
+        endpoint: 'POST /.netlify/functions/qwen-explain',
+        sentAt: new Date().toISOString(),
+        isPreview: true,
+        desensitized: preview.desensitized,
+        replacedCount: preview.replacedCount,
+        payload: preview.payload as unknown as Record<string, unknown>,
+      });
+    }
+    setPayloadModalOpen(true);
+  }
 
   function refreshRectificationState() {
     const currentReport = loadReport();
@@ -211,6 +257,7 @@ export default function ReportPage() {
     if (!report) return;
     setGeneratingRiskId(risk.id);
     try {
+      setDesensitizerContext({ auditedEnterpriseName: report.profile.name });
       const plan = await generateRemediationPlan(risk, report.reportId);
       saveRectificationPlan(plan);
       refreshRectificationState();
@@ -241,7 +288,7 @@ export default function ReportPage() {
     setExportError(null);
     try {
       await exportPdf(() => (
-        <TaxHealthReportDocument report={report} plans={plans} checklists={checklists} recheck={recheck} />
+        <TaxHealthReportDocument report={report} plans={plans} checklists={checklists} recheck={recheck} viewMode={viewMode} />
       ));
     } catch (error) {
       setExportError(error instanceof Error ? error.message : 'PDF 生成失败，请稍后重试。');
@@ -262,6 +309,10 @@ export default function ReportPage() {
   const completedRisks = Object.values(report.remediationStatus ?? {}).filter((s) => s === 'completed').length;
   const totalRisks = report.risks.length;
   const doneChecklist = checklists.filter((item) => item.done).length;
+  const pbcTotalCount = 8;
+  const pbcMissingCount = Math.min(pbcTotalCount, report.dataInsufficiencies?.length ?? 0);
+  const pbcReadyCount = pbcTotalCount - pbcMissingCount;
+  const workingPaperMasterCode = `WP-${report.reportId.slice(-8).toUpperCase()}`;
   const explanationList = Object.values(report.aiExplanationSnapshot ?? {});
   const onlineExplanations = explanationList.filter((item) => item.provider === 'qwen');
   const onlineExplanationCount = onlineExplanations.length;
@@ -281,13 +332,13 @@ export default function ReportPage() {
   return (
     <main className="mx-auto w-full max-w-6xl space-y-7 px-4 py-8 md:px-6 md:py-10">
       <PageTitle
-        eyebrow="AI Tax Report"
-        title="企业税务健康体检报告"
-        description={`${report.profile.name} · 本报告由规则引擎自动判定风险结论，AI 提供解释、政策溯源与整改建议。`}
+        eyebrow={terms.report.eyebrow}
+        title={terms.report.pageTitle}
+        description={`${report.profile.name} · 本报告由确定性规则引擎自动判定结论，AI 在本地脱敏后提供解释、政策溯源与核查/整改建议。`}
         action={
           <Button onClick={handleExportPdf} disabled={isGenerating} className="gap-2 bg-brand shadow-md hover:bg-brand-600">
             {isGenerating ? <Loader2 className="size-4 animate-spin" /> : <FileDown className="size-4" />}
-            {isGenerating ? '正在生成…' : '导出 PDF 报告'}
+            {isGenerating ? '正在生成…' : viewMode === 'firm' ? '导出审计底稿 PDF' : '导出 PDF 报告'}
           </Button>
         }
       />
@@ -301,8 +352,10 @@ export default function ReportPage() {
         <div className="ts-grid-texture pointer-events-none absolute inset-0 opacity-[0.06]" />
         <div className="relative z-10 flex flex-col gap-6 lg:flex-row lg:items-center lg:justify-between">
           <div className="min-w-0">
-            <p className="text-xs tracking-[0.16em] text-blue-200 uppercase">Tax Health Report</p>
-            <h2 className="mt-2 text-xl leading-8 font-semibold">企业税务健康体检报告</h2>
+            <p className="text-xs tracking-[0.16em] text-blue-200 uppercase">
+              {viewMode === 'firm' ? `Audit Working Paper · ${workingPaperMasterCode}` : 'Enterprise Tax Health Report'}
+            </p>
+            <h2 className="mt-2 text-xl leading-8 font-semibold">{terms.report.heroTitle}</h2>
             <p className="mt-1.5 flex items-center gap-2 text-base font-medium text-white">
               <Building2 className="size-4 shrink-0 text-blue-200" />
               <span className="truncate">{report.profile.name}</span>
@@ -382,9 +435,37 @@ export default function ReportPage() {
 
       {/* ===== 报告要点统计 ===== */}
       <section className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
-        <StatCard icon={ShieldCheck} tone={scoreTone(report.healthIndex) === 'good' ? 'good' : scoreTone(report.healthIndex) === 'warn' ? 'warn' : 'bad'} label="税务健康指数" value={`${report.healthIndex}/100`} detail="规则引擎加权计算" />
-        <StatCard icon={ClipboardCheck} label="风险事项" value={`${report.risks.length} 项`} detail={`已完成整改 ${completedRisks} 项`} />
-        <StatCard icon={CheckCircle2} tone={doneChecklist === checklists.length && checklists.length > 0 ? 'good' : 'default'} label="Checklist 进度" value={checklists.length ? `${doneChecklist}/${checklists.length}` : '—'} detail={checklists.length ? '整改任务勾选进度' : '尚未生成整改清单'} />
+        <StatCard icon={ShieldCheck} tone={scoreTone(report.healthIndex) === 'good' ? 'good' : scoreTone(report.healthIndex) === 'warn' ? 'warn' : 'bad'} label={terms.report.scoreTileLabel} value={`${report.healthIndex}/100`} detail="规则引擎加权计算" />
+        <StatCard icon={ClipboardCheck} label={terms.report.riskTileLabel} value={`${report.risks.length} 项`} detail={viewMode === 'firm' ? `已执行核查 ${completedRisks} 项` : `已完成整改 ${completedRisks} 项`} />
+        <StatCard
+          icon={CheckCircle2}
+          tone={
+            viewMode === 'firm'
+              ? pbcMissingCount === 0
+                ? 'good'
+                : 'warn'
+              : doneChecklist === checklists.length && checklists.length > 0
+                ? 'good'
+                : 'default'
+          }
+          label={viewMode === 'firm' ? 'PBC 资料齐备度' : 'Checklist 进度'}
+          value={
+            viewMode === 'firm'
+              ? `${Math.round((pbcReadyCount / pbcTotalCount) * 100)}% (${pbcReadyCount}/${pbcTotalCount})`
+              : checklists.length
+                ? `${doneChecklist}/${checklists.length}`
+                : '—'
+          }
+          detail={
+            viewMode === 'firm'
+              ? pbcMissingCount > 0
+                ? `缺 ${pbcMissingCount} 类资料，清单进度 ${doneChecklist}/${checklists.length || 0}`
+                : `核心资料域齐备 · 清单 ${doneChecklist}/${checklists.length || 0}`
+              : checklists.length
+                ? '整改与融资合规准备进度'
+                : '尚未生成整改清单'
+          }
+        />
         <StatCard
           icon={BrainCircuit}
           label="AI 解释覆盖"
@@ -395,13 +476,13 @@ export default function ReportPage() {
 
       {/* ===== 风险画像 + 整改闭环进度 ===== */}
       <section className="grid gap-5 lg:grid-cols-[0.9fr_1.1fr]">
-        <SectionCard title="风险画像" icon={ClipboardCheck} description="展示风险概率与严重度的乘积，不代表税额">
+        <SectionCard title={terms.report.radarCardTitle} icon={ClipboardCheck} description={terms.report.radarCardDesc}>
           <RiskRadarChart risks={report.risks} />
         </SectionCard>
 
-        <SectionCard title="整改闭环进度" icon={CheckCircle2} description="全部完成后建议触发复检，生成前后对比">
+        <SectionCard title={terms.report.progressCardTitle} icon={CheckCircle2} description={terms.report.progressCardDesc}>
           <div className="flex items-end justify-between gap-4">
-            <p className="text-sm leading-6 text-slate-500">已执行整改流程（非风险解除）</p>
+            <p className="text-sm leading-6 text-slate-500">{terms.report.progressSubLabel}</p>
             <p className="ts-tabular text-2xl font-bold text-slate-900">
               {completedRisks}<span className="text-base font-medium text-slate-400"> / {totalRisks}</span>
             </p>
@@ -410,13 +491,21 @@ export default function ReportPage() {
             <div className="h-full rounded-full bg-status-ok transition-all duration-300" style={{ width: `${totalRisks ? (completedRisks / totalRisks) * 100 : 0}%` }} />
           </div>
           <div className="mt-5 space-y-2">
-            {report.risks.map((risk) => {
+            {report.risks.map((risk, idx) => {
               const status = report.remediationStatus?.[risk.id] ?? 'pending';
-              const label = status === 'completed' ? '已完成' : status === 'in-progress' ? '整改中' : '待整改';
+              const label = status === 'completed' ? '已完成' : status === 'in-progress' ? '进行中' : viewMode === 'firm' ? '待核查' : '待整改';
               const tone = status === 'completed' ? 'border-status-ok-line bg-status-ok-soft text-status-ok' : status === 'in-progress' ? 'border-status-warn-line bg-status-warn-soft text-status-warn' : 'border-slate-200 bg-slate-100 text-slate-500';
+              const wp = getWorkingPaperMeta(risk.id, idx);
               return (
                 <div key={risk.id} className="flex items-center justify-between gap-3 border-b border-slate-100 pb-2.5 text-sm last:border-0">
-                  <span className="truncate text-slate-600">{risk.riskName}</span>
+                  <span className="flex min-w-0 items-center gap-2 truncate text-slate-600">
+                    {viewMode === 'firm' && (
+                      <span className="ts-tabular shrink-0 rounded bg-slate-900 px-1.5 py-0.5 text-[10px] font-semibold text-amber-300">
+                        {wp.code}
+                      </span>
+                    )}
+                    <span className="truncate">{risk.riskName}</span>
+                  </span>
                   <span className={`shrink-0 rounded-full border px-2.5 py-0.5 text-[11px] font-medium ${tone}`}>{label}</span>
                 </div>
               );
@@ -452,15 +541,21 @@ export default function ReportPage() {
       )}
 
       {/* ===== 一、企业画像与数据来源 ===== */}
-      <SectionCard title="一、企业画像与数据来源" icon={Building2}>
+      <SectionCard title={terms.report.section1Title} icon={Building2}>
         <div className="grid gap-4 text-sm md:grid-cols-3">
-          <MetaItem label="企业名称" value={report.profile.name} />
+          <MetaItem label={viewMode === 'firm' ? '被审计单位名称' : '企业名称'} value={report.profile.name} />
           <MetaItem label="所在地区" value={report.profile.region} />
           <MetaItem label="员工人数" value={`${report.profile.employeeCount} 人`} />
           <MetaItem label="年营业收入" value={formatMoney(report.profile.annualRevenue)} />
           <MetaItem label="纳税人类型" value={report.profile.taxpayerType === 'general' ? '一般纳税人' : '小规模纳税人'} />
           <MetaItem label="高新技术企业" value={report.profile.isHighTechEnterprise ? '是' : '否'} />
           <MetaItem label="主要税种" value={report.profile.mainTaxes.join('、')} />
+          {viewMode === 'firm' && (
+            <>
+              <MetaItem label="主底稿索引号" value={workingPaperMasterCode} />
+              <MetaItem label="PBC 资料齐备度" value={`${pbcReadyCount}/${pbcTotalCount} 域齐备`} />
+            </>
+          )}
         </div>
         <div className="mt-4 rounded-xl border border-slate-200/70 bg-slate-50/70 p-4">
           <p className="flex items-center gap-2 text-xs font-semibold text-slate-700">
@@ -478,8 +573,8 @@ export default function ReportPage() {
       {/* ===== 二、风险、证据与整改闭环 ===== */}
       <section className="space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-3">
-          <h2 className="text-base font-semibold text-slate-900">二、风险、证据与整改闭环</h2>
-          <span className="text-xs text-slate-400">共 {report.risks.length} 项 · 结论由 Risk Engine 判定</span>
+          <h2 className="text-base font-semibold text-slate-900">{terms.report.section2Title}</h2>
+          <span className="text-xs text-slate-400">共 {report.risks.length} 项 · 结论由确定性规则引擎判定</span>
         </div>
 
         {report.risks.map((risk, index) => {
@@ -493,8 +588,13 @@ export default function ReportPage() {
                 risk.level === 'high' ? 'border-l-4 border-l-status-risk' : risk.level === 'medium' ? 'border-l-4 border-l-status-warn' : 'border-l-4 border-l-status-ok'
               }`}>
                 <div className="min-w-0">
-                  <p className="text-xs font-semibold text-brand-2">
-                    风险 {String(index + 1).padStart(2, '0')} · {risk.category}
+                  <p className="flex flex-wrap items-center gap-2 text-xs font-semibold text-brand-2">
+                    <span>风险 {String(index + 1).padStart(2, '0')} · {risk.category}</span>
+                    {viewMode === 'firm' && (
+                      <span className="ts-tabular rounded bg-slate-900 px-2 py-0.5 text-[11px] font-semibold text-amber-300">
+                        底稿索引 {getWorkingPaperMeta(risk.id, index).code}
+                      </span>
+                    )}
                   </p>
                   <h3 className="mt-1.5 text-base leading-6 font-semibold text-slate-900">{risk.riskName}</h3>
                 </div>
@@ -614,16 +714,60 @@ export default function ReportPage() {
                 <div className="mt-6 border-t border-slate-100 pt-5">
                   <div className="flex flex-wrap items-center justify-between gap-3">
                     <div className="min-w-0">
-                      <p className="text-sm font-semibold text-slate-800">整改方案</p>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <p className="text-sm font-semibold text-slate-800">
+                          {viewMode === 'firm' ? '审计核查程序与整改方案' : '整改清单与融资准备方案'}
+                        </p>
+                        <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-slate-200 bg-slate-50 px-2.5 py-0.5 text-[11px] font-medium text-slate-700">
+                          <Switch
+                            aria-label={`报告风险 ${risk.id} 本地脱敏开关`}
+                            checked={desensitizeEnabled}
+                            onCheckedChange={setDesensitizeEnabled}
+                          />
+                          <span>脱敏</span>
+                        </label>
+                        {desensitizeEnabled ? (
+                          <span className="inline-flex items-center gap-1 rounded-full border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-[11px] font-semibold text-emerald-700">
+                            <ShieldCheck className="size-3" />
+                            本地脱敏已开启（合规）
+                          </span>
+                        ) : (
+                          <span className="inline-flex items-center gap-1 rounded-full border border-amber-300 bg-amber-50 px-2 py-0.5 text-[11px] font-semibold text-amber-800">
+                            <AlertTriangle className="size-3" />
+                            脱敏已关闭
+                          </span>
+                        )}
+                      </div>
                       <p className="mt-1 text-xs leading-5 text-slate-500">
-                        基于本条风险的证据、影响金额与匹配政策生成，含可勾选 Checklist。
+                        基于聚合风险指标、影响金额与本地法规生成，含可勾选 Checklist，零原始台账明细外发。
                       </p>
                     </div>
-                    <Button onClick={() => handleGeneratePlan(risk)} disabled={isGenerating} className="gap-2 bg-status-ok shadow-sm hover:bg-status-ok/90">
-                      {isGenerating ? <Loader2 className="size-4 animate-spin" /> : <BrainCircuit className="size-4" />}
-                      {isGenerating ? '正在生成…' : plan ? '重新生成整改方案' : '生成整改方案'}
-                    </Button>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        onClick={() => openRemediationPayloadInspector(risk)}
+                        className="gap-1.5 border-slate-300 bg-white text-xs text-slate-700 hover:bg-slate-50"
+                      >
+                        <FileCode2 className="size-3.5 text-brand-2" />
+                        查看发给 AI 的脱敏报文
+                      </Button>
+                      <Button onClick={() => handleGeneratePlan(risk)} disabled={isGenerating} className="gap-2 bg-status-ok shadow-sm hover:bg-status-ok/90">
+                        {isGenerating ? <Loader2 className="size-4 animate-spin" /> : <BrainCircuit className="size-4" />}
+                        {isGenerating ? '正在生成…' : plan ? '重新生成整改方案' : '生成整改方案'}
+                      </Button>
+                    </div>
                   </div>
+                  {!desensitizeEnabled && (
+                    <div
+                      role="status"
+                      className="mt-3 flex items-center gap-2 rounded-xl border border-amber-300 bg-amber-50 px-3 py-2 text-xs font-medium text-amber-900"
+                    >
+                      <AlertTriangle className="size-3.5 shrink-0 text-amber-600" />
+                      <span>已关闭脱敏：仅建议企业内部测试使用，事务所审阅客户资料请保持开启</span>
+                    </div>
+                  )}
                   {plan && <RectificationCard plan={plan} checklist={checklist} onToggle={handleToggleChecklist} />}
                 </div>
 
@@ -646,9 +790,12 @@ export default function ReportPage() {
         })}
       </section>
 
-      <ComplianceNote>
-        整改方案仅基于风险引擎已输出的 RiskRecord 生成，AI 不参与风险判断、等级调整或申报决策。全部 Checklist 完成后仅标记该风险的整改流程为已完成，仍建议复检并由专业人员复核。导出 PDF 时采用与页面一致的报告版式（含报告编号、企业信息、数据来源与 AI 辅助分析标识）。
-      </ComplianceNote>
+      <ComplianceNote>{terms.report.complianceNote}</ComplianceNote>
+      <DesensitizedPayloadModal
+        open={payloadModalOpen}
+        onOpenChange={setPayloadModalOpen}
+        record={inspectedRecord}
+      />
     </main>
   );
 }

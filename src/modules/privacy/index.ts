@@ -1,0 +1,27 @@
+export {
+  createDesensitizer,
+  DesensitizerEngine,
+  FORBIDDEN_RAW_DETAIL_KEYS,
+  isForbiddenDetailKey,
+  stripRawDetailFields,
+  isDesensitizeEnabled,
+  setDesensitizeEnabled,
+  setDesensitizerContext,
+  desensitizeText,
+  desensitizeValue,
+  getDesensitizationMappings,
+  getDesensitizationMappingRecord,
+  resetDesensitizerSession,
+  prepareRiskAIPayload,
+  prepareChatAIPayload,
+  recordOutboundAIPayload,
+  getOutboundAIPayload,
+  clearOutboundAIPayloads,
+} from './desensitizer';
+export type {
+  DesensitizationCategory,
+  DesensitizationEntry,
+  DesensitizerContext,
+  OutboundAIPayloadRecord,
+  OutboundChatContextInput,
+} from './desensitizer';

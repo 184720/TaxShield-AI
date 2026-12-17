@@ -4,6 +4,8 @@ import { useNavigate } from 'react-router-dom';
 import { Button } from '@/components/ui/button';
 import { PageTitle, SectionCard } from '@/components/TaxShieldPrimitives';
 import { loadProfile, saveReport, saveUploads } from '@/lib/taxshield-store';
+import { setDesensitizerContext } from '@/modules/privacy';
+import { useWorkbench } from '@/modules/workbench/workbench-context';
 import { WUHAN_ZHICHUANG_DATA } from '@/modules/domain/demo-data';
 import { buildTaxDataBundle } from '@/modules/import/mapping';
 import { applyFieldMapping, getUploadFieldLabel, parseSpreadsheet, UPLOAD_FIELD_META, UPLOAD_FIELDS } from '@/modules/import/file-parser';
@@ -19,6 +21,7 @@ const UPLOADS: Array<{ kind: UploadKind; name: string; description: string }> = 
 
 export default function UploadPage() {
   const navigate = useNavigate();
+  const { viewMode } = useWorkbench();
   const [previews, setPreviews] = useState<Record<UploadKind, UploadPreview | undefined>>({ financial: undefined, invoice: undefined, declaration: undefined });
   const [message, setMessage] = useState('');
   const [running, setRunning] = useState(false);
@@ -28,16 +31,46 @@ export default function UploadPage() {
       ...current,
       [kind]: current[kind] ? applyFieldMapping(current[kind], field, value) : undefined,
     }));
-  const runUploaded = () => { const result = buildTaxDataBundle(previews); if (!result.data) { setMessage(`数据不足：请完成 ${result.missing.join('、')} 映射。`); return; } const report = runRiskEngine(loadProfile(), result.data, 'uploaded'); saveUploads(Object.values(previews).filter(Boolean) as UploadPreview[]); saveReport(report); navigate('/risk-analysis'); };
-  const startDemo = () => { setRunning(true); window.setTimeout(() => { saveReport(runRiskEngine(loadProfile(), WUHAN_ZHICHUANG_DATA, 'demo')); navigate('/risk-analysis'); }, 350); };
+  const runUploaded = () => {
+    const result = buildTaxDataBundle(previews);
+    if (!result.data) {
+      setMessage(`数据不足：请完成 ${result.missing.join('、')} 映射。`);
+      return;
+    }
+    const profile = loadProfile();
+    const cpHeader = previews.invoice?.mapping.counterparty;
+    const counterparties = cpHeader
+      ? Array.from(
+        new Set(
+          (previews.invoice?.sourceRows ?? [])
+            .map((row) => String(row[cpHeader] ?? '').trim())
+            .filter((val) => val.length >= 2),
+        ),
+      ).slice(0, 200)
+      : [];
+    setDesensitizerContext({ auditedEnterpriseName: profile.name, counterparties });
+    const report = runRiskEngine(profile, result.data, 'uploaded');
+    saveUploads(Object.values(previews).filter(Boolean) as UploadPreview[]);
+    saveReport(report);
+    navigate('/risk-analysis');
+  };
+  const startDemo = () => {
+    setRunning(true);
+    window.setTimeout(() => {
+      const profile = loadProfile();
+      setDesensitizerContext({ auditedEnterpriseName: profile.name });
+      saveReport(runRiskEngine(profile, WUHAN_ZHICHUANG_DATA, 'demo'));
+      navigate('/risk-analysis');
+    }, 350);
+  };
 
   return (
     <main className="mx-auto w-full max-w-6xl space-y-7 px-4 py-8 md:px-6 md:py-10">
       <PageTitle
-        eyebrow="Data Intake"
-        title="数据上传与本地解析"
-        description="XLSX、XLS 和 CSV 文件仅在浏览器本地解析，不上传至税务机关。上传数据可驱动风险引擎；演示数据不会与上传数据混淆。"
-        action={<Button className="gap-2 bg-brand hover:bg-brand/90" onClick={startDemo} disabled={running}><PlayCircle className="size-4" />{running ? '正在生成…' : '使用比赛演示数据'}</Button>}
+        eyebrow={viewMode === 'firm' ? 'PBC Data Intake' : 'Data Intake'}
+        title={viewMode === 'firm' ? 'PBC 台账导入与本地勾稽解析' : '数据上传与本地解析'}
+        description="XLSX、XLS 和 CSV 文件仅在浏览器本地解析，原始台账明细行绝不外发云端或上传至税务机关。依据《数据安全法》《注册会计师法》保护客户账务机密。"
+        action={<Button className="gap-2 bg-brand hover:bg-brand/90" onClick={startDemo} disabled={running}><PlayCircle className="size-4" />{running ? '正在生成…' : viewMode === 'firm' ? '载入演示被审计单位' : '使用比赛演示数据'}</Button>}
       />
 
       {/* Demo 引导 */}

@@ -3,20 +3,31 @@ import { motion, AnimatePresence } from 'framer-motion';
 import {
   AlertTriangle,
   Calendar,
+  FileCode2,
   FileSearch,
   Loader2,
   MessageCircle,
   RefreshCw,
   Send,
+  ShieldCheck,
   Sparkles,
   Trash2,
   X,
 } from 'lucide-react';
+import { Switch } from '@/components/ui/switch';
+import DesensitizedPayloadModal from '@/components/DesensitizedPayloadModal';
 import { cn } from '@/lib/utils';
 import { loadProfile, loadReport } from '@/lib/taxshield-store';
 import { chatWithAssistant, describeFallbackReason, getOnlineBrandName, type ChatContext } from '@/modules/ai';
 import { getFallbackReason } from '@/modules/ai/fallback-reason';
 import type { Industry, TaxpayerType } from '@/modules/domain/types';
+import {
+  getOutboundAIPayload,
+  prepareChatAIPayload,
+  setDesensitizerContext,
+  type OutboundAIPayloadRecord,
+} from '@/modules/privacy';
+import { useWorkbench } from '@/modules/workbench/workbench-context';
 
 interface ChatMessage {
   id: string;
@@ -127,12 +138,51 @@ function buildOfflineReply(question: string, context: ChatContext): string {
 }
 
 export default function ContactWidget() {
+  const { desensitizeEnabled, setDesensitizeEnabled } = useWorkbench();
   const [isOpen, setIsOpen] = useState(false);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [input, setInput] = useState('');
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<{ question: string; reason: string } | null>(null);
+  const [payloadModalOpen, setPayloadModalOpen] = useState(false);
+  const [inspectedRecord, setInspectedRecord] = useState<OutboundAIPayloadRecord | null>(null);
   const scrollRef = useRef<HTMLDivElement | null>(null);
+
+  function openChatPayloadInspector() {
+    const profile = loadProfile();
+    setDesensitizerContext({ auditedEnterpriseName: profile.name });
+    const sent = getOutboundAIPayload('chat:latest');
+    if (sent && sent.desensitized === desensitizeEnabled && !input.trim()) {
+      setInspectedRecord(sent);
+    } else {
+      const sampleHistory = [
+        ...messages
+          .filter((item) => item.role === 'user' || item.source === 'qwen')
+          .slice(-11)
+          .map((item) => ({ role: item.role, content: item.content.slice(0, 600) })),
+        ...(input.trim()
+          ? [{ role: 'user' as const, content: input.trim().slice(0, 500) }]
+          : messages.length === 0
+            ? [{ role: 'user' as const, content: `请结合${profile.name}当前报告说明重点核查程序` }]
+            : []),
+      ];
+      const preview = prepareChatAIPayload(sampleHistory, buildContext(), {
+        desensitize: desensitizeEnabled,
+        context: { auditedEnterpriseName: profile.name },
+      });
+      setInspectedRecord({
+        key: 'chat:latest',
+        task: 'chat',
+        endpoint: 'POST /.netlify/functions/qwen-explain',
+        sentAt: new Date().toISOString(),
+        isPreview: !sent || Boolean(input.trim()),
+        desensitized: preview.desensitized,
+        replacedCount: preview.replacedCount,
+        payload: preview.payload as unknown as Record<string, unknown>,
+      });
+    }
+    setPayloadModalOpen(true);
+  }
 
   useEffect(() => {
     if (scrollRef.current) {
@@ -172,6 +222,8 @@ export default function ContactWidget() {
         content: item.content.slice(0, 600),
       }));
 
+    const profile = loadProfile();
+    setDesensitizerContext({ auditedEnterpriseName: profile.name });
     const context = buildContext();
     setPending(true);
     setError(null);
@@ -255,10 +307,11 @@ export default function ContactWidget() {
   }
 
   return (
-    <div
-      className="fixed bottom-4 right-4 z-[99999] flex flex-col-reverse items-end gap-3"
-      aria-live="polite"
-    >
+    <>
+      <div
+        className="fixed bottom-4 right-4 z-40 flex flex-col-reverse items-end gap-3"
+        aria-live="polite"
+      >
       {/* 面板 */}
       <AnimatePresence initial={false}>
         {isOpen && (
@@ -329,9 +382,51 @@ export default function ContactWidget() {
                   </div>
                 </div>
                 <p className="mt-2.5 text-xs leading-relaxed text-white/85">
-                  可结合当前企业画像与检测报告解答税务合规问题。
+                  可结合当前被审计单位/企业画像与聚合风险指标解答财税合规问题（原始台账明细不出端）。
                 </p>
               </div>
+            </div>
+
+            {/* 本地脱敏开关 + 查看脱敏报文栏 */}
+            <div className="shrink-0 border-b border-slate-200 bg-slate-50 px-3.5 py-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-1.5">
+                  <Switch
+                    id="chat-desensitize-switch"
+                    aria-label="小助手本地脱敏开关"
+                    checked={desensitizeEnabled}
+                    onCheckedChange={setDesensitizeEnabled}
+                  />
+                  {desensitizeEnabled ? (
+                    <span className="inline-flex items-center gap-1 rounded-full border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-[10px] font-semibold text-emerald-700">
+                      <ShieldCheck className="size-3" />
+                      本地脱敏已开启（合规）
+                    </span>
+                  ) : (
+                    <span className="inline-flex items-center gap-1 rounded-full border border-amber-300 bg-amber-50 px-2 py-0.5 text-[10px] font-semibold text-amber-800">
+                      <AlertTriangle className="size-3" />
+                      本地脱敏已关闭
+                    </span>
+                  )}
+                </div>
+                <button
+                  type="button"
+                  onClick={openChatPayloadInspector}
+                  className="ts-focus-ring inline-flex items-center gap-1 rounded-md border border-slate-300 bg-white px-2 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-100"
+                >
+                  <FileCode2 className="size-3 text-brand-2" />
+                  查看发给 AI 的脱敏报文
+                </button>
+              </div>
+              {!desensitizeEnabled && (
+                <p
+                  role="status"
+                  className="mt-1.5 flex items-start gap-1.5 rounded-lg border border-amber-300 bg-amber-50 px-2.5 py-1.5 text-[10px] font-medium leading-4 text-amber-900"
+                >
+                  <AlertTriangle className="mt-0.5 size-3 shrink-0 text-amber-600" />
+                  <span>已关闭脱敏：仅建议企业内部测试使用，事务所审阅客户资料请保持开启</span>
+                </p>
+              )}
             </div>
 
             {/* 主体滚动区 */}
@@ -536,6 +631,13 @@ export default function ContactWidget() {
       >
         {isOpen ? <X className="size-5" /> : <MessageCircle className="size-5" />}
       </motion.button>
-    </div>
+      </div>
+      <DesensitizedPayloadModal
+        open={payloadModalOpen}
+        onOpenChange={setPayloadModalOpen}
+        record={inspectedRecord}
+        title="AI 税务小助手 · 外发脱敏请求报文"
+      />
+    </>
   );
 }

@@ -5,6 +5,11 @@ import type { RectificationPlan } from '@/modules/rectification';
 import { AIProxyError, isTimeoutError } from './fallback-reason';
 import { mockProvider } from './mock-provider';
 import { assertSafeChatReply, validateQwenExplanation, validateQwenRemediation } from './schema';
+import {
+  prepareChatAIPayload,
+  prepareRiskAIPayload,
+  recordOutboundAIPayload,
+} from '@/modules/privacy';
 
 const CLIENT_TIMEOUT_MS = 12000;
 const SAFE_ERROR_CODE = /^[a-z0-9_]{1,64}$/;
@@ -65,9 +70,24 @@ async function postProxy(body: unknown): Promise<{ data: unknown; meta: Provider
 
 export const qwenProvider: AIProvider = {
   async explainRisk({ reportId, riskRecord }: AIExplanationRequest) {
-    const result = await postProxy({ task: 'explanation', reportId, riskRecord });
+    const prepared = prepareRiskAIPayload('explanation', reportId, riskRecord);
+    recordOutboundAIPayload({
+      key: `explanation:${reportId}:${riskRecord.id}`,
+      task: 'explanation',
+      endpoint: 'POST /.netlify/functions/qwen-explain',
+      sentAt: new Date().toISOString(),
+      isPreview: false,
+      desensitized: prepared.desensitized,
+      replacedCount: prepared.replacedCount,
+      payload: prepared.payload as unknown as Record<string, unknown>,
+    });
+    const result = await postProxy(prepared.payload);
     try {
-      return validateQwenExplanation(result.data, reportId, riskRecord, result.meta);
+      const validated = validateQwenExplanation(result.data, reportId, prepared.sanitizedRiskRecord, result.meta);
+      return {
+        ...validated,
+        evidence: riskRecord.evidence.map((item) => ({ ...item })),
+      };
     } catch (error) {
       if (error instanceof AIProxyError) throw error;
       throw new AIProxyError('schema_invalid');
@@ -80,9 +100,20 @@ export async function generateQwenRemediation(
   riskRecord: AIExplanationRequest['riskRecord'],
   reportId: string,
 ): Promise<RectificationPlan> {
-  const result = await postProxy({ task: 'remediation', reportId, riskRecord });
+  const prepared = prepareRiskAIPayload('remediation', reportId, riskRecord);
+  recordOutboundAIPayload({
+    key: `remediation:${reportId}:${riskRecord.id}`,
+    task: 'remediation',
+    endpoint: 'POST /.netlify/functions/qwen-explain',
+    sentAt: new Date().toISOString(),
+    isPreview: false,
+    desensitized: prepared.desensitized,
+    replacedCount: prepared.replacedCount,
+    payload: prepared.payload as unknown as Record<string, unknown>,
+  });
+  const result = await postProxy(prepared.payload);
   try {
-    const data = validateQwenRemediation(result.data, reportId, riskRecord);
+    const data = validateQwenRemediation(result.data, reportId, prepared.sanitizedRiskRecord);
     return {
       id: `rectification-${reportId}-${riskRecord.id}`,
       riskId: riskRecord.id,
@@ -104,7 +135,18 @@ export async function chatWithAssistant(
   messages: Array<{ role: 'user' | 'assistant'; content: string }>,
   context?: ChatContext,
 ): Promise<{ reply: string; provider: 'qwen'; model: string; generatedAt: string }> {
-  const result = await postProxy({ task: 'chat', messages, context });
+  const prepared = prepareChatAIPayload(messages, context);
+  recordOutboundAIPayload({
+    key: 'chat:latest',
+    task: 'chat',
+    endpoint: 'POST /.netlify/functions/qwen-explain',
+    sentAt: new Date().toISOString(),
+    isPreview: false,
+    desensitized: prepared.desensitized,
+    replacedCount: prepared.replacedCount,
+    payload: prepared.payload as unknown as Record<string, unknown>,
+  });
+  const result = await postProxy(prepared.payload);
   try {
     const parsed = ChatResponseSchema.parse(result);
     assertSafeChatReply(parsed.data.reply);

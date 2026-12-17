@@ -30,17 +30,13 @@ import {
 } from '@/components/TaxShieldPrimitives';
 import { loadHistory, loadProfile, loadReport, saveReport } from '@/lib/taxshield-store';
 import { WUHAN_ZHICHUANG_DATA } from '@/modules/domain/demo-data';
+import { setDesensitizerContext } from '@/modules/privacy';
 import { runRiskEngine } from '@/modules/risk-engine';
 import type { RiskRecord } from '@/modules/domain/types';
+import { getWorkingPaperMeta } from '@/modules/workbench/terminology';
+import { useWorkbench } from '@/modules/workbench/workbench-context';
 
-const FLOW = [
-  { icon: FileUp, label: '财务数据' },
-  { icon: ShieldCheck, label: '风险检测' },
-  { icon: BrainCircuit, label: 'AI解释' },
-  { icon: Scale, label: '政策依据' },
-  { icon: ClipboardCheck, label: '整改方案' },
-  { icon: TrendingUp, label: '复检提升' },
-] as const;
+const FLOW_ICONS = [FileUp, ShieldCheck, BrainCircuit, Scale, ClipboardCheck, TrendingUp] as const;
 
 /** 按风险等级排序，用于挑选最需要优先处置的事项（仅排序展示，不改变任何判定结果） */
 const LEVEL_WEIGHT = { high: 0, medium: 1, low: 2 } as const;
@@ -51,6 +47,7 @@ function pickTopRisks(risks: RiskRecord[], limit: number) {
 
 export default function DashboardPage() {
   const navigate = useNavigate();
+  const { viewMode, terms } = useWorkbench();
   const profile = useMemo(loadProfile, []);
   const report = useMemo(loadReport, []);
   const history = useMemo(loadHistory, []);
@@ -59,13 +56,19 @@ export default function DashboardPage() {
   const highCount = report?.risks.filter((risk) => risk.level === 'high').length ?? 0;
   const mediumCount = report?.risks.filter((risk) => risk.level === 'medium').length ?? 0;
   const lowCount = report?.risks.filter((risk) => risk.level === 'low').length ?? 0;
+  const completedCount = Object.values(report?.remediationStatus ?? {}).filter((s) => s === 'completed').length;
+  const pbcTotalCount = 8;
+  const pbcMissingCount = Math.min(pbcTotalCount, report?.dataInsufficiencies?.length ?? 0);
+  const pbcReadyCount = pbcTotalCount - pbcMissingCount;
   const healthTone = !report ? 'default' : scoreTone(report.healthIndex);
   const topRisks = report ? pickTopRisks(report.risks, 3) : [];
 
   function startDemo() {
     setDemoRunning(true);
     window.setTimeout(() => {
-      saveReport(runRiskEngine(loadProfile(), WUHAN_ZHICHUANG_DATA, 'demo'));
+      const currentProfile = loadProfile();
+      setDesensitizerContext({ auditedEnterpriseName: currentProfile.name });
+      saveReport(runRiskEngine(currentProfile, WUHAN_ZHICHUANG_DATA, 'demo'));
       navigate('/risk-analysis');
     }, 350);
   }
@@ -81,19 +84,19 @@ export default function DashboardPage() {
           <div className="max-w-2xl">
             <div className="inline-flex items-center gap-2 rounded-full bg-white/10 px-3 py-1.5 text-xs font-medium text-blue-100 ring-1 ring-white/20">
               <ShieldCheck className="size-3.5" />
-              AI驱动的中小企业税务风险自检系统
+              {terms.dashboard.heroBadge}
             </div>
             <h1 className="mt-5 text-3xl leading-tight font-bold tracking-tight md:text-4xl">税智盾 TaxShield AI</h1>
             <p className="mt-3 max-w-xl text-base leading-7 text-blue-100">
-              让企业在风险发生前发现问题。
+              {terms.dashboard.heroLead}
             </p>
-            <p className="mt-2 text-xs leading-6 text-blue-200">规则引擎检测 · 本地政策关联 · AI 辅助解释与整改</p>
+            <p className="mt-2 text-xs leading-6 text-blue-200">{terms.dashboard.heroSub}</p>
 
             <div className="mt-7 flex flex-wrap gap-3">
               <Button asChild className="gap-2 bg-white text-brand shadow-lg hover:bg-blue-50">
                 <Link to="/upload">
                   <FileUp className="size-4" />
-                  上传数据并检测
+                  {terms.dashboard.primaryCta}
                 </Link>
               </Button>
               <Button
@@ -103,14 +106,14 @@ export default function DashboardPage() {
                 className="gap-2 border-white/30 bg-white/10 text-white backdrop-blur-sm hover:bg-white/20 hover:text-white"
               >
                 {demoRunning ? <Sparkles className="size-4 animate-pulse" /> : <PlayCircle className="size-4" />}
-                {demoRunning ? '正在生成…' : '体验 Demo 企业'}
+                {demoRunning ? '正在生成…' : terms.dashboard.demoCta}
               </Button>
             </div>
           </div>
 
           {/* 当前企业与检测时间 */}
           <div className="shrink-0 rounded-2xl border border-white/15 bg-white/[0.07] px-5 py-4 backdrop-blur-sm lg:min-w-[260px]">
-            <p className="text-[11px] tracking-[0.14em] text-blue-200 uppercase">当前企业</p>
+            <p className="text-[11px] tracking-[0.14em] text-blue-200 uppercase">{terms.dashboard.entityCardLabel}</p>
             <p className="mt-2 flex items-center gap-2 text-lg leading-7 font-semibold">
               <Building2 className="size-4 shrink-0 text-blue-200" />
               <span className="truncate">{report?.profile.name ?? profile.name}</span>
@@ -142,8 +145,8 @@ export default function DashboardPage() {
         <section className="grid gap-5 lg:grid-cols-[auto_1fr]">
           <div className="flex flex-col items-center justify-center gap-5 rounded-2xl border border-slate-200/80 bg-white p-7 shadow-[0_1px_2px_rgba(15,23,42,0.04),0_10px_30px_-14px_rgba(15,23,42,0.14)]">
             <div className="flex w-full items-center justify-between gap-3">
-              <p className="text-xs font-semibold tracking-[0.14em] text-slate-400 uppercase">Tax Health Index</p>
-              <span className="rounded-full bg-brand-soft px-2 py-0.5 text-[11px] font-medium text-brand-2">税务健康指数</span>
+              <p className="text-xs font-semibold tracking-[0.14em] text-slate-400 uppercase">{terms.dashboard.dialEyebrow}</p>
+              <span className="rounded-full bg-brand-soft px-2 py-0.5 text-[11px] font-medium text-brand-2">{terms.dashboard.dialBadge}</span>
             </div>
             <HealthScoreDial score={report.healthIndex} tone={healthTone} size={212} />
             <div className="grid w-full grid-cols-3 gap-2 border-t border-slate-100 pt-4 text-center">
@@ -160,13 +163,37 @@ export default function DashboardPage() {
             <section className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
               <StatCard
                 icon={ClipboardCheck}
-                label="风险数量"
+                label={terms.dashboard.kpiRiskCountLabel}
                 value={`${report.risks.length} 项`}
-                detail={`覆盖 ${new Set(report.risks.map((risk) => risk.category)).size} 个风险类别`}
+                detail={terms.dashboard.kpiRiskCountDetail(new Set(report.risks.map((risk) => risk.category)).size)}
               />
-              <StatCard icon={TrendingUp} tone={highCount > 0 ? 'bad' : 'default'} label="高风险事项" value={`${highCount} 项`} detail={highCount > 0 ? '建议优先处置' : '暂无高风险事项'} />
-              <StatCard icon={ShieldCheck} label="已识别影响金额" value={formatMoney(report.totalImpactAmount)} tone="brand" detail="潜在影响测算值" />
-              <StatCard icon={History} label="历史检测" value={`${history.length} 次`} detail="支持整改前后复检对比" />
+              <StatCard
+                icon={TrendingUp}
+                tone={highCount > 0 ? 'bad' : 'default'}
+                label={terms.dashboard.kpiHighRiskLabel}
+                value={`${highCount} 项`}
+                detail={terms.dashboard.kpiHighRiskDetail(highCount)}
+              />
+              <StatCard
+                icon={ShieldCheck}
+                label={terms.dashboard.kpiImpactLabel}
+                value={formatMoney(report.totalImpactAmount)}
+                tone="brand"
+                detail={terms.dashboard.kpiImpactDetail}
+              />
+              <StatCard
+                icon={History}
+                tone={viewMode === 'firm' && pbcMissingCount === 0 ? 'good' : 'default'}
+                label={terms.dashboard.kpiFourthLabel}
+                value={terms.dashboard.kpiFourthValue({
+                  pbcReadyCount,
+                  pbcTotalCount,
+                  historyCount: history.length,
+                  completedCount,
+                  riskCount: report.risks.length,
+                })}
+                detail={terms.dashboard.kpiFourthDetail({ pbcMissingCount })}
+              />
             </section>
 
             <section className="rounded-2xl border border-slate-200/80 bg-white p-5 shadow-[0_1px_2px_rgba(15,23,42,0.04),0_10px_30px_-14px_rgba(15,23,42,0.14)]">
@@ -175,22 +202,24 @@ export default function DashboardPage() {
                   <span className="ts-gradient-ai flex size-6 items-center justify-center rounded-lg text-white">
                     <Sparkles className="size-3.5" />
                   </span>
-                  优先关注事项
+                  {terms.dashboard.priorityCardTitle}
                 </h2>
-                <span className="rounded-full bg-brand-soft px-3 py-1 text-xs text-brand">按风险等级与影响金额展示</span>
+                <span className="rounded-full bg-brand-soft px-3 py-1 text-xs text-brand">{terms.dashboard.priorityCardBadge}</span>
               </div>
 
               <p className="mt-3.5 text-sm leading-6 text-slate-600">
-                企业当前健康指数 <strong className="ts-tabular text-slate-900">{report.healthIndex}</strong> 分（{scoreBandLabel(report.healthIndex)}），
-                共识别 <strong className="ts-tabular text-slate-900">{report.risks.length}</strong> 项需关注事项，
-                其中高风险 <strong className="ts-tabular text-status-risk">{highCount}</strong> 项。
-                {topRisks[0] && <>建议优先处置「<strong className="text-slate-900">{topRisks[0].riskName}</strong>」，预计影响金额 {formatMoney(topRisks[0].impactAmount)}。</>}
+                {viewMode === 'firm' ? '当前账票税勾稽指数 ' : '企业当前税务健康总分 '}
+                <strong className="ts-tabular text-slate-900">{report.healthIndex}</strong> 分（{scoreBandLabel(report.healthIndex)}），
+                共识别 <strong className="ts-tabular text-slate-900">{report.risks.length}</strong> 项{viewMode === 'firm' ? '账票税勾稽差异与关注项' : '缺票与税负预警事项'}，
+                其中{viewMode === 'firm' ? '重大错报/高风险 ' : '高风险 '}<strong className="ts-tabular text-status-risk">{highCount}</strong> 项。
+                {topRisks[0] && <>建议优先处置「<strong className="text-slate-900">{topRisks[0].riskName}</strong>」，预计敞口/影响金额 {formatMoney(topRisks[0].impactAmount)}。</>}
               </p>
 
               <div className="mt-4 space-y-2.5">
                 {topRisks.map((risk, index) => {
                   const explanation = report.aiExplanationSnapshot?.[risk.id];
                   const advice = explanation?.suggestion[0] ?? risk.suggestion.summary;
+                  const wp = getWorkingPaperMeta(risk.id, index);
                   return (
                     <div key={risk.id} className="flex items-start gap-3 rounded-xl border border-slate-100 bg-slate-50/70 p-3.5">
                       <span className="ts-tabular mt-0.5 flex size-5 shrink-0 items-center justify-center rounded-md bg-brand text-[11px] font-semibold text-white">
@@ -198,11 +227,19 @@ export default function DashboardPage() {
                       </span>
                       <div className="min-w-0 flex-1">
                         <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1">
+                          {viewMode === 'firm' && (
+                            <span className="ts-tabular rounded bg-slate-900 px-1.5 py-0.5 text-[11px] font-semibold text-amber-300">
+                              {wp.code}
+                            </span>
+                          )}
                           <p className="text-sm font-medium text-slate-800">{risk.riskName}</p>
                           <RiskBadge level={risk.level} size="sm" />
                           <span className="ts-tabular text-xs text-slate-400">{formatMoney(risk.impactAmount)}</span>
                         </div>
-                        <p className="mt-1.5 line-clamp-2 text-xs leading-5 text-slate-500">{advice}</p>
+                        <p className="mt-1 text-[11px] font-medium text-brand-2">
+                          {viewMode === 'firm' ? `审计底稿索引：${wp.firmLabel}` : `合规要点：${wp.enterpriseHint}`}
+                        </p>
+                        <p className="mt-1 line-clamp-2 text-xs leading-5 text-slate-500">{advice}</p>
                       </div>
                     </div>
                   );
@@ -212,14 +249,14 @@ export default function DashboardPage() {
               <div className="mt-5 flex flex-wrap items-center gap-3">
                 <Button asChild className="gap-2 bg-brand hover:bg-brand-600">
                   <Link to="/risk-analysis">
-                    查看风险分析
+                    {viewMode === 'firm' ? '进入勾稽与风险审阅' : '查看缺票与税负预警'}
                     <ArrowRight className="size-4" />
                   </Link>
                 </Button>
                 <Button asChild variant="outline" className="gap-2 border-slate-200 text-slate-700 hover:bg-slate-50 hover:text-brand">
                   <Link to="/report">
                     <FileText className="size-4" />
-                    快速进入健康报告
+                    {viewMode === 'firm' ? '打开审计审阅底稿' : '查看整改清单与报告'}
                   </Link>
                 </Button>
               </div>
@@ -228,10 +265,10 @@ export default function DashboardPage() {
         </section>
       ) : (
         <section className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
-          <StatCard label="税务健康分" value="—" detail="完成首次检测后展示" />
-          <StatCard label="风险数量" value="—" detail="尚未检测，不代表无风险" />
-          <StatCard label="已识别影响金额" value="—" detail="基于企业数据测算" />
-          <StatCard label="历史检测" value={`${history.length} 次`} detail="本地保存的检测记录" />
+          <StatCard label={terms.dashboard.dialBadge} value="—" detail="完成首次检测后展示" />
+          <StatCard label={terms.dashboard.kpiRiskCountLabel} value="—" detail="尚未导入台账，不代表无差异" />
+          <StatCard label={terms.dashboard.kpiImpactLabel} value="—" detail={terms.dashboard.kpiImpactDetail} />
+          <StatCard label={terms.dashboard.kpiFourthLabel} value={viewMode === 'firm' ? '待导入 PBC' : `${history.length} 次`} detail={viewMode === 'firm' ? '导入三类台账后核验齐备度' : '整改清单与融资合规自查记录'} />
         </section>
       )}
 
@@ -253,20 +290,23 @@ export default function DashboardPage() {
 
       {/* ===== 核心闭环叙事 ===== */}
       <SectionCard
-        title="从数据到复检的六步闭环"
+        title={terms.dashboard.flowSectionTitle}
         icon={Scale}
-        description="风险判定全程由规则引擎完成，AI 仅负责解释、政策溯源与整改方案生成。"
+        description={terms.dashboard.flowSectionDesc}
       >
         <div className="grid grid-cols-3 gap-3 md:grid-cols-6">
-          {FLOW.map(({ icon: Icon, label }, index) => (
-            <div key={label} className="relative flex flex-col items-center gap-2.5 rounded-xl border border-slate-100 bg-slate-50/80 px-2 py-4 text-center transition-colors hover:border-brand-100 hover:bg-brand-soft">
-              <div className="flex size-9 items-center justify-center rounded-lg bg-white text-brand-2 shadow-sm ring-1 ring-slate-200/60">
-                <Icon className="size-4" />
+          {terms.dashboard.flowSteps.map((label, index) => {
+            const Icon = FLOW_ICONS[index];
+            return (
+              <div key={label} className="relative flex flex-col items-center gap-2.5 rounded-xl border border-slate-100 bg-slate-50/80 px-2 py-4 text-center transition-colors hover:border-brand-100 hover:bg-brand-soft">
+                <div className="flex size-9 items-center justify-center rounded-lg bg-white text-brand-2 shadow-sm ring-1 ring-slate-200/60">
+                  <Icon className="size-4" />
+                </div>
+                <span className="text-xs font-medium text-slate-600">{label}</span>
+                <span className="ts-tabular absolute top-2 right-2.5 text-[10px] font-semibold text-slate-300">{String(index + 1).padStart(2, '0')}</span>
               </div>
-              <span className="text-xs font-medium text-slate-600">{label}</span>
-              <span className="ts-tabular absolute top-2 right-2.5 text-[10px] font-semibold text-slate-300">{String(index + 1).padStart(2, '0')}</span>
-            </div>
-          ))}
+            );
+          })}
         </div>
       </SectionCard>
 
@@ -347,7 +387,7 @@ export default function DashboardPage() {
 
       {/* ===== 企业档案 + 历史检测 ===== */}
       <section className="grid gap-5 md:grid-cols-2">
-        <SectionCard title="企业档案" icon={Building2} description="用于确定适用政策与行业基准">
+        <SectionCard title={terms.dashboard.profileCardTitle} icon={Building2} description={terms.dashboard.profileCardDesc}>
           <p className="text-lg leading-7 font-semibold text-slate-800">{profile.name}</p>
           <p className="mt-1.5 text-sm leading-6 text-slate-500">
             {profile.region} · {profile.employeeCount} 人 · 年营收 {formatMoney(profile.annualRevenue)}
@@ -361,16 +401,16 @@ export default function DashboardPage() {
           </div>
           <div className="mt-5 grid gap-3 border-t border-slate-100 pt-4 sm:grid-cols-2">
             <MetaItem label="纳税人类型" value={profile.taxpayerType === 'general' ? '一般纳税人' : '小规模纳税人'} icon={Building2} />
-            <MetaItem label="历史检测次数" value={`${history.length} 次`} icon={History} />
+            <MetaItem label="历史审阅/检测次数" value={`${history.length} 次`} icon={History} />
           </div>
           <Button asChild variant="outline" className="mt-5 border-slate-200 text-slate-700 hover:bg-slate-50 hover:text-brand">
-            <Link to="/profile">编辑企业画像</Link>
+            <Link to="/profile">{terms.dashboard.profileEditCta}</Link>
           </Button>
         </SectionCard>
 
-        <SectionCard title="历史检测" icon={History} description="本地留存，支持整改前后复检对比">
+        <SectionCard title={viewMode === 'firm' ? '期后复核与底稿存档' : '历史检测与融资准备记录'} icon={History} description="本地留存，支持修正台账前后对比">
           <p className="text-sm leading-6 text-slate-500">
-            已保留 <strong className="ts-tabular text-slate-900">{history.length}</strong> 条本地检测记录。完成整改后修改企业数据，再运行原有规则引擎，查看真实的前后变化；勾选清单不会改变健康分。
+            已保留 <strong className="ts-tabular text-slate-900">{history.length}</strong> 条本地记录。完成核查或整改后修改台账数据，再运行原有规则引擎，查看真实的前后变化；勾选清单不会改变评分。
           </p>
           <div className="mt-4 flex flex-wrap gap-2">
             {history.slice(0, 4).map((item) => (
@@ -386,9 +426,7 @@ export default function DashboardPage() {
         </SectionCard>
       </section>
 
-      <ComplianceNote>
-        本页健康指数与风险结论均由规则引擎基于企业填报数据计算，AI 不参与风险定级；影响金额为测算值，不构成税务鉴证或申报结论，具体以主管税务机关为准。
-      </ComplianceNote>
+      <ComplianceNote>{terms.dashboard.complianceNote}</ComplianceNote>
     </main>
   );
 }

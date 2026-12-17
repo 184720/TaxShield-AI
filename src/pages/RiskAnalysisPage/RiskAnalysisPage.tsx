@@ -1,7 +1,9 @@
-import { useState } from 'react';
-import { BrainCircuit, FileCheck2, FileText, RefreshCw, Scale, ShieldCheck, Sparkles, Wrench } from 'lucide-react';
+import { useEffect, useState } from 'react';
+import { AlertTriangle, BrainCircuit, FileCheck2, FileCode2, FileText, RefreshCw, Scale, ShieldCheck, Sparkles, Wrench } from 'lucide-react';
 import { Link } from 'react-router-dom';
 import { Button } from '@/components/ui/button';
+import { Switch } from '@/components/ui/switch';
+import DesensitizedPayloadModal from '@/components/DesensitizedPayloadModal';
 import {
   AIAttribution,
   AIPendingState,
@@ -18,8 +20,16 @@ import {
 } from '@/components/TaxShieldPrimitives';
 import AISourceBadge from '@/components/AISourceBadge';
 import { explainRisk } from '@/modules/ai';
-import type { AIExplanation } from '@/modules/domain/types';
+import type { AIExplanation, RiskRecord } from '@/modules/domain/types';
 import { loadReport, saveAIExplanation } from '@/lib/taxshield-store';
+import {
+  getOutboundAIPayload,
+  prepareRiskAIPayload,
+  setDesensitizerContext,
+  type OutboundAIPayloadRecord,
+} from '@/modules/privacy';
+import { getWorkingPaperMeta } from '@/modules/workbench/terminology';
+import { useWorkbench } from '@/modules/workbench/workbench-context';
 
 function policyStatusLabel(status: 'current' | 'review-required' | 'superseded') {
   if (status === 'current') return '现行有效';
@@ -104,9 +114,43 @@ function ExplanationCard({ explanation }: { explanation: AIExplanation }) {
 
 export default function RiskAnalysisPage() {
   const report = loadReport();
+  const { viewMode, terms, desensitizeEnabled, setDesensitizeEnabled } = useWorkbench();
   const [explanations, setExplanations] = useState<Record<string, AIExplanation>>(() => report?.aiExplanationSnapshot ?? {});
   const [loadingRiskId, setLoadingRiskId] = useState<string | null>(null);
   const [explanationError, setExplanationError] = useState<string | null>(null);
+  const [payloadModalOpen, setPayloadModalOpen] = useState(false);
+  const [inspectedRecord, setInspectedRecord] = useState<OutboundAIPayloadRecord | null>(null);
+
+  useEffect(() => {
+    if (report?.profile?.name) {
+      setDesensitizerContext({ auditedEnterpriseName: report.profile.name });
+    }
+  }, [report?.profile?.name]);
+
+  function openPayloadInspector(risk: RiskRecord) {
+    if (!report) return;
+    setDesensitizerContext({ auditedEnterpriseName: report.profile.name });
+    const sent = getOutboundAIPayload(`explanation:${report.reportId}:${risk.id}`);
+    if (sent && sent.desensitized === desensitizeEnabled) {
+      setInspectedRecord(sent);
+    } else {
+      const preview = prepareRiskAIPayload('explanation', report.reportId, risk, {
+        desensitize: desensitizeEnabled,
+        context: { auditedEnterpriseName: report.profile.name },
+      });
+      setInspectedRecord({
+        key: `explanation:${report.reportId}:${risk.id}`,
+        task: 'explanation',
+        endpoint: 'POST /.netlify/functions/qwen-explain',
+        sentAt: new Date().toISOString(),
+        isPreview: true,
+        desensitized: preview.desensitized,
+        replacedCount: preview.replacedCount,
+        payload: preview.payload as unknown as Record<string, unknown>,
+      });
+    }
+    setPayloadModalOpen(true);
+  }
 
   if (!report) {
     return (
@@ -131,6 +175,7 @@ export default function RiskAnalysisPage() {
     setExplanationError(null);
     setLoadingRiskId(riskId);
     try {
+      setDesensitizerContext({ auditedEnterpriseName: report.profile.name });
       const explanation = await explainRisk(report.reportId, risk);
       setExplanations((current) => ({ ...current, [riskId]: explanation }));
       saveAIExplanation(explanation);
@@ -149,9 +194,9 @@ export default function RiskAnalysisPage() {
   return (
     <main className="mx-auto w-full max-w-6xl space-y-7 px-4 py-8 md:px-6 md:py-10">
       <PageTitle
-        eyebrow="Risk Engine V2"
-        title="税务风险分析"
-        description={`基于 ${report.profile.name} 的${report.dataSource === 'uploaded' ? '上传' : '演示'}数据检测，共识别 ${report.risks.length} 类需关注事项。风险等级与影响金额均由规则引擎判定。`}
+        eyebrow={terms.riskAnalysis.eyebrow}
+        title={terms.riskAnalysis.pageTitle}
+        description={`基于 ${report.profile.name} 的${report.dataSource === 'uploaded' ? '上传' : '演示'}台账分析，共识别 ${report.risks.length} 类需关注事项。风险等级与影响金额均由确定性规则引擎判定。`}
         meta={
           <>
             <StatusDot tone="bad">高风险 {highCount}</StatusDot>
@@ -232,6 +277,11 @@ export default function RiskAnalysisPage() {
                 <div className="min-w-0">
                   <p className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs font-semibold text-brand-2">
                     <span className="ts-tabular rounded-md bg-white px-1.5 py-0.5 ring-1 ring-brand-100">风险 {String(index + 1).padStart(2, '0')}</span>
+                    {viewMode === 'firm' && (
+                      <span className="ts-tabular rounded-md bg-slate-900 px-2 py-0.5 text-[11px] font-semibold text-amber-300">
+                        底稿索引 {getWorkingPaperMeta(risk.id, index).code}
+                      </span>
+                    )}
                     <span className="text-slate-400">·</span>
                     {risk.category}
                   </p>
@@ -293,26 +343,69 @@ export default function RiskAnalysisPage() {
                 {/* AI 智能解释 */}
                 <section className="rounded-2xl border border-ai/15 bg-ai-soft/45 p-4 md:p-5">
                   <div className="flex flex-wrap items-center justify-between gap-3">
-                    <h3 className="flex items-center gap-2 text-sm font-semibold text-brand">
-                      <span className="ts-gradient-ai flex size-6 items-center justify-center rounded-lg text-white">
-                        <BrainCircuit className="size-3.5" />
-                      </span>
-                      AI 风险解释
-                    </h3>
-                    {explanation ? (
-                      explanation.provider === 'qwen' ? (
-                        <AIAttribution confidence={explanation.confidence} />
-                      ) : (
-                        <span className="inline-flex items-center gap-1.5 rounded-full border border-status-warn-line bg-status-warn-soft px-2.5 py-1 text-[11px] font-medium text-status-warn">
-                          Mock 离线备用 · 非 AI 生成
+                    <div className="flex flex-wrap items-center gap-2.5">
+                      <h3 className="flex items-center gap-2 text-sm font-semibold text-brand">
+                        <span className="ts-gradient-ai flex size-6 items-center justify-center rounded-lg text-white">
+                          <BrainCircuit className="size-3.5" />
                         </span>
-                      )
-                    ) : (
-                      <span className="text-[11px] text-slate-400">尚未生成</span>
-                    )}
+                        {viewMode === 'firm' ? 'AI 审计底稿解释摘要' : 'AI 风险解释'}
+                      </h3>
+                      <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-medium text-slate-700">
+                        <Switch
+                          aria-label={`风险 ${risk.id} 本地脱敏开关`}
+                          checked={desensitizeEnabled}
+                          onCheckedChange={setDesensitizeEnabled}
+                        />
+                        <span>脱敏</span>
+                      </label>
+                      {desensitizeEnabled ? (
+                        <span className="inline-flex items-center gap-1 rounded-full border border-emerald-200 bg-emerald-50 px-2.5 py-0.5 text-[11px] font-semibold text-emerald-700">
+                          <ShieldCheck className="size-3" />
+                          本地脱敏已开启（合规）
+                        </span>
+                      ) : (
+                        <span className="inline-flex items-center gap-1 rounded-full border border-amber-300 bg-amber-50 px-2.5 py-0.5 text-[11px] font-semibold text-amber-800">
+                          <AlertTriangle className="size-3" />
+                          脱敏已关闭
+                        </span>
+                      )}
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        onClick={() => openPayloadInspector(risk)}
+                        className="h-7 gap-1 border-slate-300 bg-white px-2.5 text-xs text-slate-700 hover:bg-slate-50"
+                      >
+                        <FileCode2 className="size-3.5 text-brand-2" />
+                        查看发给 AI 的脱敏报文
+                      </Button>
+                      {explanation ? (
+                        explanation.provider === 'qwen' ? (
+                          <AIAttribution confidence={explanation.confidence} />
+                        ) : (
+                          <span className="inline-flex items-center gap-1.5 rounded-full border border-status-warn-line bg-status-warn-soft px-2.5 py-1 text-[11px] font-medium text-status-warn">
+                            Mock 离线备用 · 非 AI 生成
+                          </span>
+                        )
+                      ) : (
+                        <span className="text-[11px] text-slate-400">尚未生成</span>
+                      )}
+                    </div>
                   </div>
 
-                  <p className="mt-2 text-xs leading-5 text-slate-500">基于企业风险数据分析 · 需专业人员复核</p>
+                  {!desensitizeEnabled && (
+                    <div
+                      role="status"
+                      className="mt-3 flex items-center gap-2 rounded-xl border border-amber-300 bg-amber-50 px-3 py-2 text-xs font-medium text-amber-900"
+                    >
+                      <AlertTriangle className="size-3.5 shrink-0 text-amber-600" />
+                      <span>已关闭脱敏：仅建议企业内部测试使用，事务所审阅客户资料请保持开启</span>
+                    </div>
+                  )}
+
+                  <p className="mt-2 text-xs leading-5 text-slate-500">基于聚合风险指标与本地法规库分析 · 零原始台账明细行外发 · 需专业人员复核</p>
                   {loading ? (
                     <div className="mt-4">
                       <AIPendingState />
@@ -405,8 +498,13 @@ export default function RiskAnalysisPage() {
       </section>
 
       <ComplianceNote>
-        默认调用在线大模型服务（DeepSeek / Qwen）；失败时降级为 Mock 离线备用解释并标注原因，可立即重试。风险结论、等级与影响金额始终由 Risk Engine V2 生成，AI 仅负责基于上述证据的解释与整改建议，且政策依据全部来自本地知识库。
+        默认调用在线大模型服务（DeepSeek / Qwen），外发前默认经本地脱敏并强制剥离原始台账明细行；遵循《中华人民共和国注册会计师法》《中国注册会计师职业道德守则》《中华人民共和国数据安全法》《中华人民共和国个人信息保护法》。风险结论、等级与影响金额始终由确定性规则引擎生成。
       </ComplianceNote>
+      <DesensitizedPayloadModal
+        open={payloadModalOpen}
+        onOpenChange={setPayloadModalOpen}
+        record={inspectedRecord}
+      />
     </main>
   );
 }

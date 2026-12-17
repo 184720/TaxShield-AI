@@ -2,6 +2,7 @@ import type { RiskRecord } from '@/modules/domain/types';
 import type { RectificationPlan } from '@/modules/rectification';
 import { getFallbackReason } from './fallback-reason';
 import { generateQwenRemediation } from './qwen-provider';
+import { isDesensitizeEnabled } from '@/modules/privacy';
 
 const recentPlans = new Map<string, { value: RectificationPlan; expiresAt: number }>();
 const REMEDIATION_COOLDOWN_MS = 60_000;
@@ -22,7 +23,7 @@ const REMEDIATION_TEMPLATES: Record<string, RemediationTemplate> = {
 
 /** Generates a deterministic remediation plan from an existing RiskRecord only. */
 export async function generateRemediationPlan(riskRecord: RiskRecord, reportId: string): Promise<RectificationPlan> {
-  const key = `${reportId}:${riskRecord.id}`;
+  const key = `${reportId}:${riskRecord.id}:${isDesensitizeEnabled() ? '1' : '0'}`;
   const cached = recentPlans.get(key);
   if (cached && cached.expiresAt > Date.now()) return cached.value;
   let fallbackReason = 'unknown_error';
@@ -53,4 +54,8 @@ export async function generateRemediationPlan(riskRecord: RiskRecord, reportId: 
     fallbackReason,
   };
   return value;
+}
+
+export function clearRemediationCache(): void {
+  recentPlans.clear();
 }

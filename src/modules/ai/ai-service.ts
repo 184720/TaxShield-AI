@@ -3,6 +3,7 @@ import { aiClient } from './ai-client';
 import { createLLMProvider } from './llm-provider';
 import { createRiskExplanationPrompt } from './prompts';
 import { validateAIExplanation } from './schema';
+import { isDesensitizeEnabled } from '@/modules/privacy';
 
 const recent = new Map<string, { value: AIExplanation; expiresAt: number }>();
 const COOLDOWN_MS = 60_000;
@@ -13,7 +14,7 @@ const COOLDOWN_MS = 60_000;
  */
 export async function explainRisk(reportId: string, riskRecord: RiskRecord): Promise<AIExplanation> {
   const prompt = createRiskExplanationPrompt(riskRecord);
-  const key = `${reportId}:${riskRecord.id}`;
+  const key = `${reportId}:${riskRecord.id}:${isDesensitizeEnabled() ? '1' : '0'}`;
   const cached = recent.get(key);
   if (cached && cached.expiresAt > Date.now()) return cached.value;
   const request = { reportId, riskRecord, prompt };
@@ -36,3 +37,7 @@ export async function explainRisk(reportId: string, riskRecord: RiskRecord): Pro
 }
 
 export const AI_GENERATION_COOLDOWN_MS = COOLDOWN_MS;
+
+export function clearExplanationCache(): void {
+  recent.clear();
+}

@@ -1,6 +1,7 @@
 import { formatMoney } from '@/components/TaxShieldPrimitives';
 import { describeFallbackReason, getOnlineBrandName, getOnlineSourceLabel } from '@/modules/ai';
 import { formatHealthScoreDelta, formatSignedMoneyDelta } from '@/modules/report/report-diff';
+import { getWorkingPaperMeta, type ViewMode } from '@/modules/workbench/terminology';
 import type {
   Industry,
   PolicyDocument,
@@ -54,6 +55,7 @@ export interface TaxHealthReportDocumentProps {
   plans: RectificationPlan[];
   checklists: ChecklistItem[];
   recheck?: { previous: TaxHealthReport; diff: ReportDiff };
+  viewMode?: ViewMode;
 }
 
 export default function TaxHealthReportDocument({
@@ -61,6 +63,7 @@ export default function TaxHealthReportDocument({
   plans,
   checklists,
   recheck,
+  viewMode = 'firm',
 }: TaxHealthReportDocumentProps) {
   const explanations = report.aiExplanationSnapshot ?? {};
   const explanationList = Object.values(explanations);
@@ -96,8 +99,12 @@ export default function TaxHealthReportDocument({
       {/* 封面 */}
       <section className="ts-page ts-cover">
         <div className="ts-brand">税智盾 TaxShield AI</div>
-        <div className="ts-cover-title">企业税务健康体检报告</div>
-        <div className="ts-cover-sub">面向中小企业的 AI 税务风险自检系统</div>
+        <div className="ts-cover-title">
+          {viewMode === 'firm' ? '被审计单位涉税勾稽审阅与底稿报告' : '企业税务健康体检与融资合规准备报告'}
+        </div>
+        <div className="ts-cover-sub">
+          {viewMode === 'firm' ? '会计师事务所涉税勾稽审阅与本地保密底稿工作台' : '面向中小企业的 AI 税务健康自查与整改闭环系统'}
+        </div>
         <div className="ts-cover-meta">
           <div><span>企业名称</span><strong>{report.profile.name}</strong></div>
           <div><span>检测时间</span><strong>{createdAt}</strong></div>
@@ -170,7 +177,7 @@ export default function TaxHealthReportDocument({
           <tbody>
             {report.risks.map((risk, index) => (
               <tr key={risk.id}>
-                <td>{String(index + 1).padStart(2, '0')}</td>
+                <td>{viewMode === 'firm' ? getWorkingPaperMeta(risk.id, index).code : String(index + 1).padStart(2, '0')}</td>
                 <td>{risk.riskName}</td>
                 <td><span className={`ts-level ts-level-${risk.level}`}>{LEVEL_LABEL[risk.level]}</span></td>
                 <td>{REMEDIATION_LABEL[statusOf(risk.id)]}</td>
@@ -324,7 +331,9 @@ export default function TaxHealthReportDocument({
       )}
 
       {/* 尾页声明 */}
-      <p className="ts-page-foot">税智盾 TaxShield AI · 本报告基于企业填报数据与内置规则引擎自动生成，仅供税务风险自查参考，不构成税务鉴证或申报结论。</p>
+      <p className="ts-page-foot">
+        税智盾 TaxShield AI · 本报告遵循《中华人民共和国注册会计师法》《中国注册会计师职业道德守则》《中华人民共和国数据安全法》《中华人民共和国个人信息保护法》基于本地确定性规则引擎生成，仅供涉税审阅与企业合规自查参考，不构成法定鉴证或主管税务机关认定结论。
+      </p>
     </div>
   );
 }
