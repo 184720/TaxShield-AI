@@ -69,8 +69,39 @@ const chatSchema = z.object({
 
 const requestSchema = z.union([riskTaskSchema, chatSchema]);
 
-const reply = (status: number, error: string) =>
-  Response.json({ error }, { status, headers: { 'Cache-Control': 'no-store' } });
+const reply = (status: number, error: string, cause?: string) =>
+  Response.json(
+    { error },
+    {
+      status,
+      headers: {
+        'Cache-Control': 'no-store',
+        ...(cause ? { 'X-TaxShield-Schema-Cause': cause } : {}),
+      },
+    },
+  );
+
+function classifySchemaError(error: unknown): string {
+  if (error instanceof z.ZodError) {
+    const issue = error.issues[0];
+    const path = (issue?.path?.map(String).join('_') || 'root')
+      .replace(/[^a-z0-9_]/gi, '_')
+      .toLowerCase();
+    const code = String(issue?.code || 'invalid')
+      .replace(/[^a-z0-9_]/gi, '_')
+      .toLowerCase();
+    return `zod_${path}_${code}`.slice(0, 64);
+  }
+  const msg = error instanceof Error ? error.message : '';
+  if (msg.includes('Mismatched source identifiers')) return 'id_mismatch';
+  if (msg.includes('Unknown evidence')) return 'unknown_evidence';
+  if (msg.includes('Unknown policy')) return 'unknown_policy';
+  if (msg.includes('Unsupported policy citation')) return 'unsupported_citation';
+  if (msg.includes('Unsupported numeric evidence')) return 'unsupported_number';
+  if (msg.includes('Model attempted a risk decision')) return 'risk_decision';
+  if (msg.includes('Model attempted a legal determination')) return 'legal_determination';
+  return 'unknown_validation_error';
+}
 
 const recentResponses = new Map<string, { expiresAt: number; body: unknown }>();
 
@@ -249,7 +280,7 @@ async function callQwen(
     result = await response.json();
   } catch (error) {
     if (isTimeoutError(error)) return { ok: false, response: reply(504, 'timeout') };
-    return { ok: false, response: reply(502, 'schema_invalid') };
+    return { ok: false, response: reply(502, 'schema_invalid', 'upstream_json') };
   }
 
   if (result.choices?.[0]?.finish_reason !== 'stop') {
@@ -257,7 +288,7 @@ async function callQwen(
   }
   const content = result.choices?.[0]?.message?.content;
   if (typeof content !== 'string' || !content.trim()) {
-    return { ok: false, response: reply(502, 'schema_invalid') };
+    return { ok: false, response: reply(502, 'schema_invalid', 'empty_content') };
   }
 
   return {
@@ -319,12 +350,13 @@ export async function handleQwenRequest(request: Request, env: Record<string, st
     if ('response' in callResult) return callResult.response;
 
     const replyText = callResult.content.trim().slice(0, 1200);
-    if (!replyText) return reply(502, 'schema_invalid');
+    if (!replyText) return reply(502, 'schema_invalid', 'chat_empty');
     try {
       assertSafeChatReply(replyText);
     } catch (error) {
-      console.error('QWEN SCHEMA INVALID', (error as Error)?.message?.slice(0, 300));
-      return reply(502, 'schema_invalid');
+      const cause = classifySchemaError(error);
+      console.error('QWEN SCHEMA INVALID', cause, (error as Error)?.message?.slice(0, 300));
+      return reply(502, 'schema_invalid', cause);
     }
 
     return Response.json(
@@ -366,7 +398,7 @@ export async function handleQwenRequest(request: Request, env: Record<string, st
     parsed = JSON.parse(callResult.content);
   } catch {
     console.error('QWEN SCHEMA INVALID', 'invalid json');
-    return reply(502, 'schema_invalid');
+    return reply(502, 'schema_invalid', 'bad_json');
   }
 
   const stamped = {
@@ -389,8 +421,9 @@ export async function handleQwenRequest(request: Request, env: Record<string, st
       });
     }
   } catch (error) {
-    console.error('QWEN SCHEMA INVALID', (error as Error)?.message?.slice(0, 300));
-    return reply(502, 'schema_invalid');
+    const cause = classifySchemaError(error);
+    console.error('QWEN SCHEMA INVALID', cause, (error as Error)?.message?.slice(0, 300));
+    return reply(502, 'schema_invalid', cause);
   }
 
   const body = { data, meta: { provider: 'qwen', model: callResult.model, generatedAt } };
