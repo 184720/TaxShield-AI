@@ -19,7 +19,9 @@ import {
   StatusDot,
 } from '@/components/TaxShieldPrimitives';
 import AISourceBadge from '@/components/AISourceBadge';
+import PrcLawBasisList from '@/components/PrcLawBasisList';
 import { explainRisk } from '@/modules/ai';
+import { buildProfileDesensitizerContext } from '@/modules/domain/demo-data';
 import type { AIExplanation, RiskRecord } from '@/modules/domain/types';
 import { loadReport, saveAIExplanation } from '@/lib/taxshield-store';
 import {
@@ -30,18 +32,6 @@ import {
 } from '@/modules/privacy';
 import { getWorkingPaperMeta } from '@/modules/workbench/terminology';
 import { useWorkbench } from '@/modules/workbench/workbench-context';
-
-function policyStatusLabel(status: 'current' | 'review-required' | 'superseded') {
-  if (status === 'current') return '现行有效';
-  if (status === 'superseded') return '已失效';
-  return '适用性待复核';
-}
-
-function policyStatusTone(status: 'current' | 'review-required' | 'superseded') {
-  if (status === 'current') return 'bg-status-ok-soft text-status-ok border-status-ok-line';
-  if (status === 'superseded') return 'bg-status-risk-soft text-status-risk border-status-risk-line';
-  return 'bg-status-warn-soft text-status-warn border-status-warn-line';
-}
 
 /* --------------------------------------------------------------------------
  * AI 解释五段式渲染
@@ -122,21 +112,22 @@ export default function RiskAnalysisPage() {
   const [inspectedRecord, setInspectedRecord] = useState<OutboundAIPayloadRecord | null>(null);
 
   useEffect(() => {
-    if (report?.profile?.name) {
-      setDesensitizerContext({ auditedEnterpriseName: report.profile.name });
+    if (report?.profile) {
+      setDesensitizerContext(buildProfileDesensitizerContext(report.profile));
     }
-  }, [report?.profile?.name]);
+  }, [report?.profile]);
 
   function openPayloadInspector(risk: RiskRecord) {
     if (!report) return;
-    setDesensitizerContext({ auditedEnterpriseName: report.profile.name });
+    const entityContext = buildProfileDesensitizerContext(report.profile);
+    setDesensitizerContext(entityContext);
     const sent = getOutboundAIPayload(`explanation:${report.reportId}:${risk.id}`);
     if (sent && sent.desensitized === desensitizeEnabled) {
       setInspectedRecord(sent);
     } else {
       const preview = prepareRiskAIPayload('explanation', report.reportId, risk, {
         desensitize: desensitizeEnabled,
-        context: { auditedEnterpriseName: report.profile.name },
+        context: entityContext,
       });
       setInspectedRecord({
         key: `explanation:${report.reportId}:${risk.id}`,
@@ -175,7 +166,7 @@ export default function RiskAnalysisPage() {
     setExplanationError(null);
     setLoadingRiskId(riskId);
     try {
-      setDesensitizerContext({ auditedEnterpriseName: report.profile.name });
+      setDesensitizerContext(buildProfileDesensitizerContext(report.profile));
       const explanation = await explainRisk(report.reportId, risk);
       setExplanations((current) => ({ ...current, [riskId]: explanation }));
       saveAIExplanation(explanation);
@@ -442,40 +433,18 @@ export default function RiskAnalysisPage() {
                   )}
                 </section>
 
-                {/* 政策依据 */}
+                {/* 中国现行四法法规依据 */}
                 <section>
-                  <h3 className="flex items-center gap-2 text-sm font-semibold text-slate-800">
+                  <h3 className="flex flex-wrap items-center gap-2 text-sm font-semibold text-slate-800">
                     <span className="flex size-6 items-center justify-center rounded-lg bg-brand-soft text-brand-2">
                       <Scale className="size-3.5" />
                     </span>
-                    政策依据
-                    <span className="ml-1 text-xs font-normal text-slate-400">本地结构化政策库，可溯源至文号</span>
+                    中国现行四法依据
+                    <span className="ml-1 text-xs font-normal text-slate-400">
+                      税法 / 会计法 / 审计准则 / 经济法 · 精确溯源至文号与适用边界
+                    </span>
                   </h3>
-                  <div className="mt-3 space-y-3">
-                    {risk.policyReferences.map((policy) => (
-                      <div key={policy.id} className="rounded-xl border-l-[3px] border-l-brand-2 border-y border-r border-y-slate-200/70 border-r-slate-200/70 bg-slate-50/70 p-4">
-                        <div className="flex flex-wrap items-start justify-between gap-2.5">
-                          <div className="min-w-0">
-                            <p className="text-sm font-medium text-slate-900">《{policy.title}》</p>
-                            <p className="mt-1.5 text-xs leading-5 text-slate-500">
-                              文号：<span className="ts-tabular font-medium text-slate-600">{policy.documentNumber}</span> · {policy.issuer}
-                            </p>
-                          </div>
-                          <span className={`shrink-0 rounded-full border px-2.5 py-1 text-[11px] font-medium ${policyStatusTone(policy.status)}`}>
-                            {policyStatusLabel(policy.status)}
-                          </span>
-                        </div>
-                        <p className="mt-2.5 text-xs font-semibold text-brand-2">{policy.articleNumber}</p>
-                        <p className="mt-1.5 text-xs leading-6 text-slate-600">{policy.content}</p>
-                        <p className="ts-tabular mt-2.5 border-t border-slate-200/70 pt-2 text-[11px] text-slate-400">生效日期：{policy.effectiveDate}</p>
-                      </div>
-                    ))}
-                    {risk.policyReferences.length === 0 && (
-                      <p className="rounded-xl border border-dashed border-slate-300 bg-slate-50/60 px-4 py-3.5 text-xs leading-5 text-slate-500">
-                        本地政策库暂未匹配到对应条款，请由专业人员补充复核。系统不会以模型记忆替代知识库内容。
-                      </p>
-                    )}
-                  </div>
+                  <PrcLawBasisList policies={risk.policyReferences} />
                 </section>
 
                 {/* 整改入口 */}

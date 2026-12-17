@@ -28,11 +28,10 @@ import {
   StatCard,
   StatusDot,
 } from '@/components/TaxShieldPrimitives';
-import { loadHistory, loadProfile, loadReport, saveReport } from '@/lib/taxshield-store';
-import { WUHAN_ZHICHUANG_DATA } from '@/modules/domain/demo-data';
-import { setDesensitizerContext } from '@/modules/privacy';
-import { runRiskEngine } from '@/modules/risk-engine';
-import type { RiskRecord } from '@/modules/domain/types';
+import DemoCaseSwitcherBar from '@/components/DemoCaseSwitcherBar';
+import { loadHistory, loadProfile, loadReport } from '@/lib/taxshield-store';
+import { PRC_LAW_CATEGORY_META } from '@/modules/policy/prc-laws';
+import type { PrcLawCategory, RiskRecord } from '@/modules/domain/types';
 import { getWorkingPaperMeta } from '@/modules/workbench/terminology';
 import { useWorkbench } from '@/modules/workbench/workbench-context';
 
@@ -47,7 +46,7 @@ function pickTopRisks(risks: RiskRecord[], limit: number) {
 
 export default function DashboardPage() {
   const navigate = useNavigate();
-  const { viewMode, terms } = useWorkbench();
+  const { viewMode, terms, loadDemoCase } = useWorkbench();
   const profile = useMemo(loadProfile, []);
   const report = useMemo(loadReport, []);
   const history = useMemo(loadHistory, []);
@@ -66,11 +65,9 @@ export default function DashboardPage() {
   function startDemo() {
     setDemoRunning(true);
     window.setTimeout(() => {
-      const currentProfile = loadProfile();
-      setDesensitizerContext({ auditedEnterpriseName: currentProfile.name });
-      saveReport(runRiskEngine(currentProfile, WUHAN_ZHICHUANG_DATA, 'demo'));
+      loadDemoCase('ecommerce-2026');
       navigate('/risk-analysis');
-    }, 350);
+    }, 250);
   }
 
   return (
@@ -139,6 +136,9 @@ export default function DashboardPage() {
           </div>
         </div>
       </section>
+
+      {/* ===== 首屏 30 秒案例切换条：2026 中国本土典型病历一键载入 ===== */}
+      <DemoCaseSwitcherBar />
 
       {/* ===== 健康指数主卡片 ===== */}
       {report ? (
@@ -235,6 +235,25 @@ export default function DashboardPage() {
                           <p className="text-sm font-medium text-slate-800">{risk.riskName}</p>
                           <RiskBadge level={risk.level} size="sm" />
                           <span className="ts-tabular text-xs text-slate-400">{formatMoney(risk.impactAmount)}</span>
+                          {Array.from(
+                            new Set(
+                              risk.policyReferences
+                                .map((p) => p.lawCategory)
+                                .filter((cat): cat is PrcLawCategory => Boolean(cat)),
+                            ),
+                          ).map((cat) => (
+                            <span
+                              key={cat}
+                              className={`rounded border px-1.5 py-0.5 text-[10px] font-semibold ${PRC_LAW_CATEGORY_META[cat].badgeClass}`}
+                            >
+                              {PRC_LAW_CATEGORY_META[cat].shortLabel}
+                            </span>
+                          ))}
+                          {risk.policyReferences.some((p) => p.id === 'PRC-AUD-LAW2021') && (
+                            <span className="rounded border border-rose-200 bg-rose-50 px-1.5 py-0.5 text-[10px] font-semibold text-rose-700">
+                              《审计法》专项边界
+                            </span>
+                          )}
                         </div>
                         <p className="mt-1 text-[11px] font-medium text-brand-2">
                           {viewMode === 'firm' ? `审计底稿索引：${wp.firmLabel}` : `合规要点：${wp.enterpriseHint}`}

@@ -35,7 +35,9 @@ import {
   StatCard,
 } from '@/components/TaxShieldPrimitives';
 import AISourceBadge from '@/components/AISourceBadge';
+import PrcLawBasisList from '@/components/PrcLawBasisList';
 import { generateRemediationPlan, getOnlineBrandName } from '@/modules/ai';
+import { buildProfileDesensitizerContext } from '@/modules/domain/demo-data';
 import type { RiskRecord, TaxHealthReport } from '@/modules/domain/types';
 import type { ChecklistItem, RectificationPlan } from '@/modules/rectification';
 import { loadChecklists, loadRectificationPlans, loadReport, loadReportById, saveRectificationPlan, toggleChecklistItem } from '@/lib/taxshield-store';
@@ -50,10 +52,6 @@ import {
 } from '@/modules/privacy';
 import { getWorkingPaperMeta } from '@/modules/workbench/terminology';
 import { useWorkbench } from '@/modules/workbench/workbench-context';
-
-function policyStatusLabel(status: 'current' | 'review-required' | 'superseded') {
-  return status === 'current' ? '现行有效' : status === 'superseded' ? '已失效' : '适用性待复核';
-}
 
 function rectificationStatusLabel(status: RectificationPlan['status']) {
   return status === 'pending' ? '待整改' : status === 'in-progress' ? '整改中' : '已完成';
@@ -216,21 +214,22 @@ export default function ReportPage() {
   const [inspectedRecord, setInspectedRecord] = useState<OutboundAIPayloadRecord | null>(null);
 
   useEffect(() => {
-    if (report?.profile?.name) {
-      setDesensitizerContext({ auditedEnterpriseName: report.profile.name });
+    if (report?.profile) {
+      setDesensitizerContext(buildProfileDesensitizerContext(report.profile));
     }
-  }, [report?.profile?.name]);
+  }, [report?.profile]);
 
   function openRemediationPayloadInspector(risk: RiskRecord) {
     if (!report) return;
-    setDesensitizerContext({ auditedEnterpriseName: report.profile.name });
+    const entityContext = buildProfileDesensitizerContext(report.profile);
+    setDesensitizerContext(entityContext);
     const sent = getOutboundAIPayload(`remediation:${report.reportId}:${risk.id}`);
     if (sent && sent.desensitized === desensitizeEnabled) {
       setInspectedRecord(sent);
     } else {
       const preview = prepareRiskAIPayload('remediation', report.reportId, risk, {
         desensitize: desensitizeEnabled,
-        context: { auditedEnterpriseName: report.profile.name },
+        context: entityContext,
       });
       setInspectedRecord({
         key: `remediation:${report.reportId}:${risk.id}`,
@@ -257,7 +256,7 @@ export default function ReportPage() {
     if (!report) return;
     setGeneratingRiskId(risk.id);
     try {
-      setDesensitizerContext({ auditedEnterpriseName: report.profile.name });
+      setDesensitizerContext(buildProfileDesensitizerContext(report.profile));
       const plan = await generateRemediationPlan(risk, report.reportId);
       saveRectificationPlan(plan);
       refreshRectificationState();
@@ -549,6 +548,7 @@ export default function ReportPage() {
           <MetaItem label="年营业收入" value={formatMoney(report.profile.annualRevenue)} />
           <MetaItem label="纳税人类型" value={report.profile.taxpayerType === 'general' ? '一般纳税人' : '小规模纳税人'} />
           <MetaItem label="高新技术企业" value={report.profile.isHighTechEnterprise ? '是' : '否'} />
+          <MetaItem label="财政补贴/科研专项" value={report.profile.hasGovSubsidy ? '涉及（触发《审计法》专项边界提示）' : '不涉及'} />
           <MetaItem label="主要税种" value={report.profile.mainTaxes.join('、')} />
           {viewMode === 'firm' && (
             <>
@@ -628,28 +628,14 @@ export default function ReportPage() {
                     </ul>
                   </div>
 
-                  {/* 政策依据 */}
+                  {/* 中国现行四法法规依据 */}
                   <div>
-                    <p className="flex items-center gap-2 text-sm font-semibold text-slate-800">
+                    <p className="flex flex-wrap items-center gap-2 text-sm font-semibold text-slate-800">
                       <Scale className="size-4 text-brand-2" />
-                      政策依据
-                      <span className="ml-1 text-xs font-normal text-slate-400">本地知识库</span>
+                      中国现行四法依据
+                      <span className="ml-1 text-xs font-normal text-slate-400">税法 / 会计法 / 审计准则 / 经济法</span>
                     </p>
-                    {risk.policyReferences.map((policy) => (
-                      <div key={policy.id} className="mt-2.5 rounded-xl border-l-[3px] border-l-brand-2 border-y border-r border-y-slate-200/70 border-r-slate-200/70 bg-slate-50/70 p-3.5">
-                        <p className="text-xs font-semibold text-slate-800">《{policy.title}》</p>
-                        <p className="ts-tabular mt-1 text-[11px] leading-5 text-slate-500">
-                          文号：{policy.documentNumber} · {policy.articleNumber} ·{' '}
-                          <span className={policy.status === 'current' ? 'text-status-ok' : 'text-status-warn'}>{policyStatusLabel(policy.status)}</span>
-                        </p>
-                        <p className="mt-1.5 text-xs leading-5 text-slate-600">{policy.content}</p>
-                      </div>
-                    ))}
-                    {risk.policyReferences.length === 0 && (
-                      <p className="mt-2.5 rounded-xl border border-dashed border-slate-300 bg-slate-50/60 px-3.5 py-3 text-xs leading-5 text-slate-500">
-                        本地政策库暂未匹配到对应条款，请由专业人员补充复核。
-                      </p>
-                    )}
+                    <PrcLawBasisList policies={risk.policyReferences} compact />
                   </div>
                 </div>
 

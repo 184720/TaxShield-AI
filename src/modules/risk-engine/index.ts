@@ -8,7 +8,7 @@ export function runRiskEngine(profile: EnterpriseProfile, data: TaxDataBundle, d
   const risks = evaluation.risks.map((risk) => ({
     ...risk,
     // Explanation enrichment happens after rule evaluation; it cannot change a risk decision.
-    policyReferences: getPoliciesForRisk(risk, profile.industry),
+    policyReferences: getPoliciesForRisk(risk, profile.industry, { profile, data }),
   }));
   const score = calculateHealthIndex(risks);
   const reportId = `report-${crypto.randomUUID()}`;

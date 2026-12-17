@@ -4,7 +4,7 @@ import { RotateCcw, Sparkles, Trash2, TrendingUp } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { PageTitle, SectionCard } from '@/components/TaxShieldPrimitives';
 import { loadReportById, saveReport } from '@/lib/taxshield-store';
-import { createRectifiedDemoData } from '@/modules/domain/demo-data';
+import { createRectifiedDemoData, getDemoCaseByProfileId } from '@/modules/domain/demo-data';
 import type { TaxDataBundle } from '@/modules/domain/types';
 import { recheckReport } from '@/modules/report/recheck';
 
@@ -55,7 +55,17 @@ export default function RecheckPage() {
         </div>
         <div className="flex shrink-0 gap-2">
           <Button variant="outline" className="gap-1.5" onClick={() => setData(structuredClone(previous.inputSnapshot))}><RotateCcw className="size-4" />恢复原始数据</Button>
-          {previous.dataSource === 'demo' && previous.profile.id === 'wuhan-zhichuang' && <Button variant="outline" className="gap-1.5 border-brand-soft text-brand-2 hover:bg-white" onClick={() => setData(createRectifiedDemoData())}><Sparkles className="size-4" />使用整改后 Demo 数据</Button>}
+          {previous.dataSource === 'demo' &&
+            (previous.profile.id === 'wuhan-zhichuang' || Boolean(getDemoCaseByProfileId(previous.profile.id))) && (
+              <Button
+                variant="outline"
+                className="gap-1.5 border-brand-soft text-brand-2 hover:bg-white"
+                onClick={() => setData(createRectifiedDemoData(previous.profile.id))}
+              >
+                <Sparkles className="size-4" />
+                使用整改后 Demo 数据
+              </Button>
+            )}
         </div>
       </section>
 

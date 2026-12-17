@@ -22,6 +22,7 @@ export interface ChatContext {
   healthIndex?: number | null;
   overallLevel?: RiskLevel | null;
   riskNames?: string[];
+  matchedLaws?: string[];
 }
 
 const ChatResponseSchema = z.object({

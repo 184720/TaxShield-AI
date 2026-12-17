@@ -1,5 +1,6 @@
 import { formatMoney } from '@/components/TaxShieldPrimitives';
 import { describeFallbackReason, getOnlineBrandName, getOnlineSourceLabel } from '@/modules/ai';
+import { PRC_LAW_CATEGORY_META } from '@/modules/policy/prc-laws';
 import { formatHealthScoreDelta, formatSignedMoneyDelta } from '@/modules/report/report-diff';
 import { getWorkingPaperMeta, type ViewMode } from '@/modules/workbench/terminology';
 import type {
@@ -264,15 +265,21 @@ export default function TaxHealthReportDocument({
               </>
             )}
 
-            <h3 className="ts-h3">政策依据</h3>
-            {risk.policyReferences.map((policy) => (
-              <div className="ts-policy" key={policy.id}>
-                <p className="ts-policy-doc">《{policy.title}》 · 文号 {policy.documentNumber} · {policy.issuer} · {POLICY_STATUS_LABEL[policy.status]}</p>
-                <p>{policy.articleNumber}</p>
-                <p>{policy.content}</p>
-              </div>
-            ))}
-            {risk.policyReferences.length === 0 && <p>本地政策库暂未匹配到对应条款。</p>}
+            <h3 className="ts-h3">中国现行四法依据</h3>
+            {risk.policyReferences.map((policy) => {
+              const catLabel = policy.lawCategory ? `[${PRC_LAW_CATEGORY_META[policy.lawCategory].shortLabel}] ` : '';
+              return (
+                <div className="ts-policy" key={policy.id}>
+                  <p className="ts-policy-doc">
+                    {catLabel}《{policy.title}》 · 文号 {policy.documentNumber} · 施行 {policy.effectiveDate} · {POLICY_STATUS_LABEL[policy.status]}
+                  </p>
+                  <p><strong>条款：</strong>{policy.articleNumber}</p>
+                  {policy.scopeBoundary && <p><strong>适用边界：</strong>{policy.scopeBoundary}</p>}
+                  <p>{policy.content}</p>
+                </div>
+              );
+            })}
+            {risk.policyReferences.length === 0 && <p>本地中国现行四法知识库暂未匹配到对应条款。</p>}
 
             <h3 className="ts-h3">整改建议</h3>
             {plan && (

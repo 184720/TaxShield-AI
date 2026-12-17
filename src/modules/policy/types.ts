@@ -1,6 +1,6 @@
-import type { Industry } from '@/modules/domain/types';
+import type { Industry, PrcLawCategory } from '@/modules/domain/types';
 
-/** Local, structured policy reference for demo explanations. */
+/** Local, structured policy reference grounded strictly in PRC laws and domestic standards. */
 export interface PolicyArticle {
   id: string;
   title: string;
@@ -12,4 +12,6 @@ export interface PolicyArticle {
   content: string;
   riskTypes: string[];
   industries: Industry[];
+  lawCategory?: PrcLawCategory;
+  scopeBoundary?: string;
 }

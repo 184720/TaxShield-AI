@@ -43,6 +43,8 @@ const riskTaskSchema = z.object({
       content: short,
       riskTypes: z.array(short).max(20),
       industries: z.array(z.enum(['software', 'trade', 'manufacturing', 'catering'])).max(4),
+      lawCategory: z.enum(['tax', 'accounting', 'audit', 'economic']).optional(),
+      scopeBoundary: short.optional(),
     })).max(20),
   }),
 }).strict();
@@ -61,6 +63,7 @@ const chatSchema = z.object({
     healthIndex: z.number().min(0).max(100).nullable().optional(),
     overallLevel: z.enum(['low', 'medium', 'high']).nullable().optional(),
     riskNames: z.array(z.string().max(80)).max(12).optional(),
+    matchedLaws: z.array(z.string().max(120)).max(16).optional(),
   }).strict().optional(),
 }).strict();
 

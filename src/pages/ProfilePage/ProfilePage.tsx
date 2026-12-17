@@ -6,6 +6,7 @@ import { Label } from '@/components/ui/label';
 import { Switch } from '@/components/ui/switch';
 import { PageTitle, SectionCard } from '@/components/TaxShieldPrimitives';
 import { loadProfile, saveProfile } from '@/lib/taxshield-store';
+import { buildProfileDesensitizerContext } from '@/modules/domain/demo-data';
 import { setDesensitizerContext } from '@/modules/privacy';
 import { useWorkbench } from '@/modules/workbench/workbench-context';
 import type { EnterpriseProfile, Industry, TaxpayerType } from '@/modules/domain/types';
@@ -36,7 +37,7 @@ export default function ProfilePage() {
             className="gap-2 bg-brand hover:bg-brand/90"
             onClick={() => {
               saveProfile(profile);
-              setDesensitizerContext({ auditedEnterpriseName: profile.name });
+              setDesensitizerContext(buildProfileDesensitizerContext(profile));
               setSaved(true);
             }}
           >
@@ -91,6 +92,22 @@ export default function ProfilePage() {
                 aria-label="高新技术企业资质"
                 checked={Boolean(profile.isHighTechEnterprise)}
                 onCheckedChange={(checked) => update('isHighTechEnterprise', checked)}
+              />
+            </div>
+            <div className="flex items-center justify-between gap-3 rounded-xl border border-slate-200 bg-slate-50/70 px-4 py-3">
+              <div>
+                <Label htmlFor="gov-subsidy-switch" className="cursor-pointer text-sm font-medium text-slate-800">
+                  涉及政府财政补贴 / 科研专项资金
+                </Label>
+                <p className="mt-1 text-xs leading-5 text-slate-500">
+                  严格法律边界：仅开启时触发《中华人民共和国审计法》专项资金独立核算提示，不与普通民企常规社会审计混用
+                </p>
+              </div>
+              <Switch
+                id="gov-subsidy-switch"
+                aria-label="涉及政府财政补贴或科研专项资金"
+                checked={Boolean(profile.hasGovSubsidy)}
+                onCheckedChange={(checked) => update('hasGovSubsidy', checked)}
               />
             </div>
             <div className="rounded-xl bg-brand-soft px-4 py-3 text-xs leading-5 text-slate-600">

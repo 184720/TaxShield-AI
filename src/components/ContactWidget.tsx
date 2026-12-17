@@ -20,6 +20,7 @@ import { cn } from '@/lib/utils';
 import { loadProfile, loadReport } from '@/lib/taxshield-store';
 import { chatWithAssistant, describeFallbackReason, getOnlineBrandName, type ChatContext } from '@/modules/ai';
 import { getFallbackReason } from '@/modules/ai/fallback-reason';
+import { buildProfileDesensitizerContext } from '@/modules/domain/demo-data';
 import type { Industry, TaxpayerType } from '@/modules/domain/types';
 import {
   getOutboundAIPayload,
@@ -76,12 +77,22 @@ function createMessageId(prefix: string) {
 function buildContext(): ChatContext {
   const profile = loadProfile();
   const report = loadReport();
+  const matchedLaws = report
+    ? Array.from(
+      new Set(
+        report.risks.flatMap((risk) =>
+          risk.policyReferences.map((policy) => `《${policy.title}》（${policy.articleNumber}）`.slice(0, 120)),
+        ),
+      ),
+    ).slice(0, 10)
+    : [];
   return {
     industry: INDUSTRY_LABELS[profile.industry],
     taxpayerType: TAXPAYER_LABELS[profile.taxpayerType],
     healthIndex: report ? report.healthIndex : null,
     overallLevel: report ? report.overallLevel : null,
     riskNames: report ? report.risks.slice(0, 12).map((risk) => risk.riskName.slice(0, 80)) : [],
+    ...(matchedLaws.length ? { matchedLaws } : {}),
   };
 }
 
@@ -150,7 +161,8 @@ export default function ContactWidget() {
 
   function openChatPayloadInspector() {
     const profile = loadProfile();
-    setDesensitizerContext({ auditedEnterpriseName: profile.name });
+    const entityContext = buildProfileDesensitizerContext(profile);
+    setDesensitizerContext(entityContext);
     const sent = getOutboundAIPayload('chat:latest');
     if (sent && sent.desensitized === desensitizeEnabled && !input.trim()) {
       setInspectedRecord(sent);
@@ -168,7 +180,7 @@ export default function ContactWidget() {
       ];
       const preview = prepareChatAIPayload(sampleHistory, buildContext(), {
         desensitize: desensitizeEnabled,
-        context: { auditedEnterpriseName: profile.name },
+        context: entityContext,
       });
       setInspectedRecord({
         key: 'chat:latest',
@@ -223,7 +235,7 @@ export default function ContactWidget() {
       }));
 
     const profile = loadProfile();
-    setDesensitizerContext({ auditedEnterpriseName: profile.name });
+    setDesensitizerContext(buildProfileDesensitizerContext(profile));
     const context = buildContext();
     setPending(true);
     setError(null);

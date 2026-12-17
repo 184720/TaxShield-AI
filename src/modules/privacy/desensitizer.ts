@@ -441,6 +441,8 @@ function sanitizePolicyReference(policy: PolicyDocument): PolicyDocument {
     content: policy.content,
     riskTypes: [...policy.riskTypes],
     industries: [...policy.industries],
+    ...(policy.lawCategory ? { lawCategory: policy.lawCategory } : {}),
+    ...(policy.scopeBoundary ? { scopeBoundary: policy.scopeBoundary } : {}),
   };
 }
 
@@ -573,6 +575,7 @@ export interface OutboundChatContextInput {
   healthIndex?: number | null;
   overallLevel?: RiskLevel | null;
   riskNames?: string[];
+  matchedLaws?: string[];
 }
 
 /**
@@ -612,6 +615,9 @@ export function prepareChatAIPayload(
       ...(chatContext.healthIndex !== undefined ? { healthIndex: chatContext.healthIndex } : {}),
       ...(chatContext.overallLevel !== undefined ? { overallLevel: chatContext.overallLevel } : {}),
       ...(chatContext.riskNames ? { riskNames: chatContext.riskNames.map(transform) } : {}),
+      ...(chatContext.matchedLaws?.length
+        ? { matchedLaws: chatContext.matchedLaws.slice(0, 16).map((item) => item.slice(0, 120)) }
+        : {}),
     }
     : undefined;
 

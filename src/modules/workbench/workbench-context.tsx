@@ -2,6 +2,9 @@ import { createContext, useCallback, useContext, useEffect, useMemo, useState, t
 import { clearAllClientStorage, isIncognitoMode, loadProfile, setIncognitoMode as setStoreIncognitoMode } from '@/lib/taxshield-store';
 import { clearExplanationCache } from '@/modules/ai/ai-service';
 import { clearRemediationCache } from '@/modules/ai/remediation-service';
+import { buildProfileDesensitizerContext, type DemoCaseId } from '@/modules/domain/demo-data';
+import { activateDemoCase } from '@/modules/domain/demo-loader';
+import type { TaxHealthReport } from '@/modules/domain/types';
 import {
   isDesensitizeEnabled,
   resetDesensitizerSession,
@@ -21,6 +24,7 @@ export interface WorkbenchContextValue {
   dataRevision: number;
   lastClearedAt: string | null;
   clearClientData: () => void;
+  loadDemoCase: (caseId: DemoCaseId) => TaxHealthReport;
 }
 
 const WorkbenchContext = createContext<WorkbenchContextValue | null>(null);
@@ -38,7 +42,7 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     const profile = loadProfile();
     if (profile?.name) {
-      setDesensitizerContext({ auditedEnterpriseName: profile.name });
+      setDesensitizerContext(buildProfileDesensitizerContext(profile));
     }
   }, [dataRevision]);
 
@@ -68,6 +72,12 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
     setDataRevision((rev) => rev + 1);
   }, []);
 
+  const loadDemoCase = useCallback((caseId: DemoCaseId) => {
+    const { report } = activateDemoCase(caseId);
+    setDataRevision((rev) => rev + 1);
+    return report;
+  }, []);
+
   const value = useMemo<WorkbenchContextValue>(
     () => ({
       viewMode,
@@ -80,6 +90,7 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
       dataRevision,
       lastClearedAt,
       clearClientData,
+      loadDemoCase,
     }),
     [
       viewMode,
@@ -91,6 +102,7 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
       dataRevision,
       lastClearedAt,
       clearClientData,
+      loadDemoCase,
     ],
   );
 

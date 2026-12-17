@@ -1,12 +1,13 @@
 import { useCallback, useState } from 'react';
-import { CheckCircle2, FileSpreadsheet, PlayCircle, Sparkles, UploadCloud } from 'lucide-react';
+import { CheckCircle2, FileSpreadsheet, PlayCircle, UploadCloud } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
 import { Button } from '@/components/ui/button';
+import DemoCaseSwitcherBar from '@/components/DemoCaseSwitcherBar';
 import { PageTitle, SectionCard } from '@/components/TaxShieldPrimitives';
 import { loadProfile, saveReport, saveUploads } from '@/lib/taxshield-store';
+import { buildProfileDesensitizerContext } from '@/modules/domain/demo-data';
 import { setDesensitizerContext } from '@/modules/privacy';
 import { useWorkbench } from '@/modules/workbench/workbench-context';
-import { WUHAN_ZHICHUANG_DATA } from '@/modules/domain/demo-data';
 import { buildTaxDataBundle } from '@/modules/import/mapping';
 import { applyFieldMapping, getUploadFieldLabel, parseSpreadsheet, UPLOAD_FIELD_META, UPLOAD_FIELDS } from '@/modules/import/file-parser';
 import type { UploadKind } from '@/modules/import/types';
@@ -21,7 +22,7 @@ const UPLOADS: Array<{ kind: UploadKind; name: string; description: string }> = 
 
 export default function UploadPage() {
   const navigate = useNavigate();
-  const { viewMode } = useWorkbench();
+  const { viewMode, loadDemoCase } = useWorkbench();
   const [previews, setPreviews] = useState<Record<UploadKind, UploadPreview | undefined>>({ financial: undefined, invoice: undefined, declaration: undefined });
   const [message, setMessage] = useState('');
   const [running, setRunning] = useState(false);
@@ -48,7 +49,7 @@ export default function UploadPage() {
         ),
       ).slice(0, 200)
       : [];
-    setDesensitizerContext({ auditedEnterpriseName: profile.name, counterparties });
+    setDesensitizerContext(buildProfileDesensitizerContext(profile, counterparties));
     const report = runRiskEngine(profile, result.data, 'uploaded');
     saveUploads(Object.values(previews).filter(Boolean) as UploadPreview[]);
     saveReport(report);
@@ -57,11 +58,9 @@ export default function UploadPage() {
   const startDemo = () => {
     setRunning(true);
     window.setTimeout(() => {
-      const profile = loadProfile();
-      setDesensitizerContext({ auditedEnterpriseName: profile.name });
-      saveReport(runRiskEngine(profile, WUHAN_ZHICHUANG_DATA, 'demo'));
+      loadDemoCase('ecommerce-2026');
       navigate('/risk-analysis');
-    }, 350);
+    }, 250);
   };
 
   return (
@@ -73,17 +72,8 @@ export default function UploadPage() {
         action={<Button className="gap-2 bg-brand hover:bg-brand/90" onClick={startDemo} disabled={running}><PlayCircle className="size-4" />{running ? '正在生成…' : viewMode === 'firm' ? '载入演示被审计单位' : '使用比赛演示数据'}</Button>}
       />
 
-      {/* Demo 引导 */}
-      <section className="flex flex-col gap-3 rounded-2xl border border-brand-soft bg-brand-soft/60 p-5 sm:flex-row sm:items-center sm:justify-between">
-        <div className="flex items-start gap-3">
-          <Sparkles className="mt-0.5 size-5 shrink-0 text-brand-2" />
-          <div>
-            <p className="font-semibold text-brand">首次体验？直接使用演示企业</p>
-            <p className="mt-1 text-sm leading-6 text-slate-600">一键载入「武汉智创科技」真实财报演示数据，立即生成 8 类风险检测结果与 AI 解释，无需准备文件。</p>
-          </div>
-        </div>
-        <Button onClick={startDemo} disabled={running} className="shrink-0 gap-2 bg-brand-2 hover:bg-brand-2/90">{running ? '正在生成…' : '体验演示企业'}</Button>
-      </section>
+      {/* 30 秒典型病历案例一键切换条 */}
+      <DemoCaseSwitcherBar navigateOnSelect="/risk-analysis" />
 
       <div className="grid gap-5 md:grid-cols-3">
         {UPLOADS.map((item) => {
