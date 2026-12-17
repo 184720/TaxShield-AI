@@ -29,6 +29,7 @@ import {
   StatusDot,
 } from '@/components/TaxShieldPrimitives';
 import DemoCaseSwitcherBar from '@/components/DemoCaseSwitcherBar';
+import VatCliffSimulator from '@/components/VatCliffSimulator';
 import { loadHistory, loadProfile, loadReport } from '@/lib/taxshield-store';
 import { PRC_LAW_CATEGORY_META } from '@/modules/policy/prc-laws';
 import type { PrcLawCategory, RiskRecord } from '@/modules/domain/types';
@@ -46,10 +47,19 @@ function pickTopRisks(risks: RiskRecord[], limit: number) {
 
 export default function DashboardPage() {
   const navigate = useNavigate();
-  const { viewMode, terms, loadDemoCase } = useWorkbench();
-  const profile = useMemo(loadProfile, []);
-  const report = useMemo(loadReport, []);
-  const history = useMemo(loadHistory, []);
+  const { viewMode, terms, loadDemoCase, dataRevision } = useWorkbench();
+  const profile = useMemo(() => {
+    void dataRevision;
+    return loadProfile();
+  }, [dataRevision]);
+  const report = useMemo(() => {
+    void dataRevision;
+    return loadReport();
+  }, [dataRevision]);
+  const history = useMemo(() => {
+    void dataRevision;
+    return loadHistory();
+  }, [dataRevision]);
   const [demoRunning, setDemoRunning] = useState(false);
 
   const highCount = report?.risks.filter((risk) => risk.level === 'high').length ?? 0;
@@ -139,6 +149,9 @@ export default function DashboardPage() {
 
       {/* ===== 首屏 30 秒案例切换条：2026 中国本土典型病历一键载入 ===== */}
       <DemoCaseSwitcherBar />
+
+      {/* ===== 黄金交互区：2026《增值税法》500 万红线“税负断崖”动态试算器 ===== */}
+      <VatCliffSimulator />
 
       {/* ===== 健康指数主卡片 ===== */}
       {report ? (

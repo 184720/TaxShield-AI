@@ -3,6 +3,8 @@ import { evaluateRiskRules } from './riskRules';
 import { calculateHealthIndex } from './riskScore';
 import { getPoliciesForRisk } from '@/modules/policy';
 
+export * from './vat-cliff';
+
 export function runRiskEngine(profile: EnterpriseProfile, data: TaxDataBundle, dataSource: DataSource = 'demo'): TaxHealthReport {
   const evaluation = evaluateRiskRules(profile, data);
   const risks = evaluation.risks.map((risk) => ({

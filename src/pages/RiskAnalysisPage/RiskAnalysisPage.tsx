@@ -20,6 +20,7 @@ import {
 } from '@/components/TaxShieldPrimitives';
 import AISourceBadge from '@/components/AISourceBadge';
 import PrcLawBasisList from '@/components/PrcLawBasisList';
+import VatCliffSimulator from '@/components/VatCliffSimulator';
 import { explainRisk } from '@/modules/ai';
 import { buildProfileDesensitizerContext } from '@/modules/domain/demo-data';
 import type { AIExplanation, RiskRecord } from '@/modules/domain/types';
@@ -223,6 +224,9 @@ export default function RiskAnalysisPage() {
           <StatCard icon={Sparkles} label="引擎版本" value={report.engineVersion} detail={`规则版本 ${report.ruleVersion}`} />
         </div>
       </section>
+
+      {/* ===== 快捷复核面板：2026《增值税法》500 万红线动态试算器（默认折叠，不拥挤） ===== */}
+      <VatCliffSimulator collapsible defaultCollapsed />
 
       {/* ===== 数据不足提示 ===== */}
       {(report.dataInsufficiencies?.length ?? 0) > 0 && (
